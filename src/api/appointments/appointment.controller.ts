@@ -833,7 +833,12 @@ export const updateAppointment = async (req: Request, res: Response): Promise<vo
       // expected and belongs to this same reschedule. A genuine double-book is caught by
       // the standalone addBookedSlot controller at step 1; if that succeeded, the slot
       // was free at the time the frontend reserved it.
-      if (slotChanged && finalStatus === 'confirmed' && newDoctorId && newDate && newTime) {
+      // Also on BECOMING confirmed at an unchanged slot: a pending (e.g. Online)
+      // appointment holds no BookedSlot, so the desk can book its time for
+      // someone else; confirming it as-is used to skip every check and
+      // double-book the slot.
+      const becomingConfirmed = finalStatus === 'confirmed' && existing.status !== 'confirmed';
+      if ((slotChanged || becomingConfirmed) && finalStatus === 'confirmed' && newDoctorId && newDate && newTime) {
         const conflictingAppt = await tx.appointment.findFirst({
           where: {
             doctorId: newDoctorId,
@@ -845,6 +850,21 @@ export const updateAppointment = async (req: Request, res: Response): Promise<vo
         });
         if (conflictingAppt) {
           throw new Error('SLOT_TAKEN');
+        }
+        // Unchanged slot only: a hold owned by ANOTHER appointment means it is
+        // taken. (When the slot moves, the UI's own ownerless reservation is
+        // expected there — see above — so ownerless rows are never a conflict.)
+        if (!slotChanged) {
+          const heldByOther = await tx.bookedSlot.findFirst({
+            where: {
+              doctorId: newDoctorId, date: newDate, time: newTime, complete: false,
+              appointmentId: { not: null },
+              NOT: { appointmentId: appointmentId },
+            }
+          });
+          if (heldByOther) {
+            throw new Error('SLOT_TAKEN');
+          }
         }
       }
 
