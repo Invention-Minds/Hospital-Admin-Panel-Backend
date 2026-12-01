@@ -37,6 +37,7 @@ import {
     broadcastConsultationStart,
     consultationSummary,
     sendVisitSummary,
+    getVisitSummaryPdf,
     getAppointmentHistory,
     getAppointmentEventReport,
     getAppointmentEventSummary,
@@ -46,6 +47,7 @@ import { authenticateToken } from '../../middleware/middleware';
 import { optionalAuth } from '../../middleware/optional-auth';
 import { requireRole } from '../../middleware/require-role';
 import { requireClinicalActor } from '../../middleware/audit-guard';
+import { requireDownloadGrant } from '../../middleware/require-download-grant';
 
 const router = Router();
 router.get('/updates', registerForUpdates);
@@ -108,6 +110,8 @@ router.delete('/notifications/:id', deleteNotification);
 router.post('/event-summary', authenticateToken, getAppointmentEventSummary);
 router.get('/reschedule-report', authenticateToken, getAppointmentEventReport);
 router.get('/:id/history', authenticateToken, getAppointmentHistory);
+// Print icon's visit summary — same PDF as "Send on WhatsApp"; download OTP + reason.
+router.get('/:id/visit-summary-pdf', authenticateToken, requireDownloadGrant, getVisitSummaryPdf);
 router.get('/:appointmentId', authenticateToken, getAppointmentById);
 
 

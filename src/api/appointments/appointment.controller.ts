@@ -24,6 +24,7 @@ import {
 } from '../../service/appointment-event';
 import { auditLog } from '../../service/app-audit';
 import { backfillPatientPhone } from '../patient/patient-helper';
+import { renderVisitSummaryForAppointment, VisitSummaryError } from '../../service/record-builder.service';
 import { getNurseAllowedDepartments } from '../_shared/nursing-roles';
 
 const templateLang = "en";
@@ -1381,25 +1382,25 @@ const VISIT_SUMMARY_SEND_AUDIT = {
 // document can't be pointed at an arbitrary phone.
 export const sendVisitSummary = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { appointmentId: rawAppointmentId, pdfBase64 } = req.body;
-    const appointmentId = Number(rawAppointmentId);
-    if (!Number.isSafeInteger(appointmentId) || appointmentId <= 0 || !pdfBase64) {
-      res.status(400).json({ error: 'appointmentId and pdfBase64 are required' });
+    // The PDF is built here, in the mobile app's design (record-builder). A
+    // pdfBase64 from an older browser tab is ignored, so every send matches.
+    const appointmentId = Number(req.body?.appointmentId);
+    if (!Number.isSafeInteger(appointmentId) || appointmentId <= 0) {
+      res.status(400).json({ error: 'appointmentId is required' });
       return;
     }
 
-    const appointment = await prisma.appointment.findUnique({
-      where: { id: appointmentId },
-      select: { id: true, prnNumber: true, patientName: true, phoneNumber: true, date: true, doctorName: true },
-    });
-    if (!appointment) {
-      res.status(404).json({ error: 'Appointment not found' });
-      return;
+    let summary: Awaited<ReturnType<typeof renderVisitSummaryForAppointment>>;
+    try {
+      summary = await renderVisitSummaryForAppointment(appointmentId);
+    } catch (e) {
+      if (e instanceof VisitSummaryError) {
+        res.status(e.status).json({ error: e.message });
+        return;
+      }
+      throw e;
     }
-    if (!appointment.prnNumber) {
-      res.status(400).json({ error: 'This appointment has no PRN — capture it before sending the visit summary' });
-      return;
-    }
+    const { appointment, doctorName } = summary;
 
     const patient = await prisma.patientDetails.findUnique({
       where: { prn: appointment.prnNumber },
@@ -1415,25 +1416,10 @@ export const sendVisitSummary = async (req: Request, res: Response): Promise<voi
     }
 
     // "…consultation note from {{Doctor_Name}}" — the doctor who wrote this
-    // visit's note, else the booked consultant. Sent exactly as stored: the
-    // template carries no "Dr." of its own.
-    const assessment = await prisma.oPDAssessment.findFirst({
-      where: { appointmentId: appointment.id },
-      orderBy: { id: 'desc' },
-      select: { doctorName: true, consultant: true },
-    });
-    const doctorName =
-      nonBlank(assessment?.doctorName) ?? nonBlank(assessment?.consultant) ?? nonBlank(appointment.doctorName);
-    if (!doctorName) {
+    // visit's note, else the booked consultant (resolved by the builder). Sent
+    // exactly as stored: the template carries no "Dr." of its own.
+    if (!doctorName || doctorName === '-') {
       res.status(400).json({ error: 'No doctor name on record for this visit' });
-      return;
-    }
-
-    // Accept a raw base64 string or a data: URI.
-    const base64 = String(pdfBase64).replace(/^data:application\/pdf;base64,/, '');
-    const buffer = Buffer.from(base64, 'base64');
-    if (buffer.subarray(0, 5).toString('latin1') !== '%PDF-') {
-      res.status(400).json({ error: 'pdfBase64 is not a PDF document' });
       return;
     }
 
@@ -1461,9 +1447,9 @@ export const sendVisitSummary = async (req: Request, res: Response): Promise<voi
     // /files is served publicly (express.static + nginx alias), so the stored
     // copy gets an unguessable name — `VisitSummary_<prn>_<date>.pdf` would let
     // anyone enumerate patients' clinical notes. The patient sees the plain name.
-    const displayName = `VisitSummary_${appointment.date}.pdf`;
+    const displayName = summary.fileName;
     const storedName = `VisitSummary_${appointment.prnNumber}_${appointment.date}_${crypto.randomUUID()}.pdf`;
-    const stored = saveBufferToStorage(buffer, 'opd-summaries', storedName);
+    const stored = saveBufferToStorage(summary.buffer, 'opd-summaries', storedName);
     const mediaId = await uploadMediaToGoBuzz(stored.filePath);
 
     // Body variables in template order: patient name, doctor name. Sent
@@ -1526,6 +1512,31 @@ export const sendVisitSummary = async (req: Request, res: Response): Promise<voi
     }
     console.error('send-visit-summary error:', error);
     res.status(500).json({ error: error instanceof Error ? error.message : 'An error occurred' });
+  }
+};
+
+// GET /api/appointments/:id/visit-summary-pdf — the Print icon's PDF: the same
+// document "Send on WhatsApp" sends (mobile app design). Behind the download
+// OTP + captcha/reason like other server-built clinical PDFs.
+export const getVisitSummaryPdf = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const appointmentId = Number(req.params.id);
+    if (!Number.isSafeInteger(appointmentId) || appointmentId <= 0) {
+      res.status(400).json({ error: 'Invalid appointment id' });
+      return;
+    }
+    const summary = await renderVisitSummaryForAppointment(appointmentId);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${summary.fileName}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).send(summary.buffer);
+  } catch (error) {
+    if (error instanceof VisitSummaryError) {
+      res.status(error.status).json({ error: error.message });
+      return;
+    }
+    console.error('visit-summary-pdf error:', error);
+    res.status(500).json({ error: 'Could not build the visit summary PDF' });
   }
 };
 

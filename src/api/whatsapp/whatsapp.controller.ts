@@ -2990,20 +2990,28 @@ export const sendWhatsAppFollowUpMessage = async (req: Request, res: Response) =
 
     const response = await sendGoBuzzMessage(payload);
 
-    if (response.data.code === "200") {
+    // GoBuzz confirms a send with a message id. (The old `code === "200"`
+    // check was Pinnacle's reply format, so every successful GoBuzz send was
+    // reported as a 500.)
+    if (response.data?.messages?.[0]?.id) {
       res.status(200).json({
         message: "WhatsApp message sent successfully",
         data: response.data,
       });
     } else {
-      res.status(500).json({
+      console.error("[followup] GoBuzz unexpected response:", JSON.stringify(response.data));
+      res.status(502).json({
         message: "Failed to send",
         data: response.data,
       });
     }
-
-    console.log("WhatsApp message sent successfully:", response.data);
-  } catch (error) {
+  } catch (error: any) {
+    // sendGoBuzzMessage already logged the GoBuzz rejection; pass its reason on.
+    const gobuzz = error?.response?.data;
+    if (gobuzz) {
+      res.status(502).json({ message: "WhatsApp send rejected", data: gobuzz });
+      return;
+    }
     console.error("Error sending WhatsApp message:", error);
     res.status(500).json({ error: "Internal server error" });
   }

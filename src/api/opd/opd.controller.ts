@@ -2,7 +2,7 @@ import { Request, Response } from 'express';
 import prisma from '../../service/prisma-client';
 import { convertOpdToIpd } from '../conversion/opd-to-ipd';
 import { proposeFromOpd } from '../conversion/opd-refer-for-admission';
-import { getClinicalActor, stripAuditFields } from '../../middleware/audit-guard';
+import { getClinicalActor } from '../../middleware/audit-guard';
 import { auditLog } from '../../service/app-audit';
 import { snapshotTemplateFields } from '../note-template/note-template.controller';
 import { generateTemplatedOpdDraft, OpdFieldDef } from '../../service/opd-assessment-ai';
@@ -44,6 +44,54 @@ export const aiDraftOpd = async (req: Request, res: Response): Promise<void> => 
   }
 };
 
+/**
+ * The OPD form's field names → OPDAssessment columns. Shared by create and
+ * update: update used to pass the form body straight to Prisma, which rejects
+ * form-only names (patientName, uhid, dietType, …), so every edit of a saved
+ * note failed. Fields the body doesn't carry come back `undefined`, which
+ * Prisma leaves untouched on update.
+ */
+export function mapOpdFormToColumns(body: Record<string, any>) {
+  return {
+    name: body.patientName,
+    age: body.age != null ? String(body.age) : undefined,
+    gender: body.gender,
+    uhId: body.uhid,
+    date: body.date,
+    consultant: body.consultant,
+    department: body.department,
+    assessmentTime: body.assessmentTime,
+    height: body.height,
+    weight: body.weight,
+
+    hr: body.hr,
+    rr: body.rr,
+    pulse: body.pulse,
+    bp: body.bp,
+    temp: body.temp,
+    spo2: body.spo2,
+
+    oralDiet: body.dietType,
+    enteralFeed: body.enteralFeed,
+    npo: body.npo,
+    allergies: body.allergies,
+    painScore: body.painScore,
+    screeningReq: body.otherScreening,
+    implantCounsel: body.counsellingImplants,
+
+    history: body.history,
+    examination: body.examination,
+    investigation: body.investigation,
+    treatmentPlan: body.treatmentPlan,
+
+    doctorSealSign: body.doctorSign,
+    doctorName: body.doctorName,
+    kmcNo: body.kmcNo,
+    staffName: body.staffName,
+    staffEmpId: body.staffEmpId,
+  };
+}
+
 export const createOpdAssessment = async (req: Request, res: Response): Promise<void> => {
     try {
       const actorId = getClinicalActor(req, res);
@@ -66,42 +114,7 @@ export const createOpdAssessment = async (req: Request, res: Response): Promise<
       }
 
       const data = {
-        name: req.body.patientName,
-        age: req.body.age.toString(),
-        gender: req.body.gender,
-        uhId: req.body.uhid,
-        date: req.body.date,
-        consultant: req.body.consultant,
-        department: req.body.department,
-        assessmentTime: req.body.assessmentTime,
-        height: req.body.height,
-        weight: req.body.weight,
-
-        hr: req.body.hr,
-        rr: req.body.rr,
-        pulse: req.body.pulse,
-        bp: req.body.bp,
-        temp: req.body.temp,
-        spo2: req.body.spo2,
-
-        oralDiet: req.body.dietType,
-        enteralFeed: req.body.enteralFeed,
-        npo: req.body.npo,
-        allergies: req.body.allergies,
-        painScore: req.body.painScore,
-        screeningReq: req.body.otherScreening,
-        implantCounsel: req.body.counsellingImplants,
-
-        history: req.body.history,
-        examination: req.body.examination,
-        investigation: req.body.investigation,
-        treatmentPlan: req.body.treatmentPlan,
-
-        doctorSealSign: req.body.doctorSign,
-        doctorName: req.body.doctorName,
-        kmcNo: req.body.kmcNo,
-        staffName: req.body.staffName,
-        staffEmpId: req.body.staffEmpId,
+        ...mapOpdFormToColumns(req.body),
         appointmentId: req.body.appointmentId ? Number(req.body.appointmentId) : null,
         createdBy: actorId, // OPDAssessment.createdBy is Int — store JWT id
 
@@ -154,10 +167,9 @@ export const updateOpdAssessment = async (req: Request, res: Response): Promise<
     const noteTemplateId: string | undefined = req.body.noteTemplateId || undefined;
     const templatedValueMap: Record<string, unknown> | undefined = req.body.templatedValueMap;
 
-    const data = stripAuditFields({ ...req.body }) as Record<string, unknown>;
-    // The frontend sends `templatedValueMap` (a Record), not the LongText
-    // column directly — strip it from the spread, build the JSON ourselves.
-    delete data['templatedValueMap'];
+    // Same mapping as create. id, appointmentId, createdBy and timestamps are
+    // never taken from the body, so an edit can't move or re-attribute a note.
+    const data: Record<string, unknown> = mapOpdFormToColumns(req.body);
 
     if (noteTemplateId && templatedValueMap) {
       const fieldDefs = await snapshotTemplateFields(noteTemplateId);

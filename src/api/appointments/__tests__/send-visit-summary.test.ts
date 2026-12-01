@@ -1,10 +1,11 @@
 /**
  * OPD visit summary → patient WhatsApp.
  *
- * The caller names the visit (appointmentId); the server derives the
- * recipient from the registered patient record, stores the PDF under an
- * unguessable name, and records every confirmed send in AppAuditLog. Those
- * rows pick the initial vs "updated" template for later sends.
+ * The caller names the visit (appointmentId); the server builds the PDF itself
+ * (record-builder, mobile app design — covered by visit-summary-builder.test),
+ * derives the recipient from the registered patient record, stores the PDF
+ * under an unguessable name, and records every confirmed send in AppAuditLog.
+ * Those rows pick the initial vs "updated" template for later sends.
  */
 
 import type { Request, Response } from 'express';
@@ -59,6 +60,15 @@ jest.mock('../../../service/gobuzz-document', () => ({
   formatGoBuzzPhone: (p: string) => `91${p.replace(/\D/g, '').slice(-10)}`,
 }));
 
+const renderMock = jest.fn();
+jest.mock('../../../service/record-builder.service', () => {
+  class VisitSummaryError extends Error {
+    constructor(public status: number, message: string) { super(message); }
+  }
+  return { renderVisitSummaryForAppointment: (...args: unknown[]) => renderMock(...args), VisitSummaryError };
+});
+const { VisitSummaryError } = jest.requireMock('../../../service/record-builder.service');
+
 const auditLogMock = jest.fn().mockResolvedValue(undefined);
 jest.mock('../../../service/app-audit', () => ({
   auditLog: (...args: unknown[]) => auditLogMock(...args),
@@ -66,7 +76,9 @@ jest.mock('../../../service/app-audit', () => ({
 
 import { sendVisitSummary } from '../appointment.controller';
 
-const PDF_BASE64 = Buffer.from('%PDF-1.3\n...fake pdf body...').toString('base64');
+const PDF_BUFFER = Buffer.from('%PDF-1.3\n...server-built pdf...');
+// What an older browser tab still posts — must be ignored.
+const PDF_BASE64 = Buffer.from('%PDF-1.3\n...browser pdf from an old tab...').toString('base64');
 
 const appointment = {
   id: 55,
@@ -109,7 +121,9 @@ beforeEach(() => {
   delete process.env.GOBUZZ_OPD_SUMMARY_PARAM_NAMES;
 
   appointmentMock.findUnique.mockResolvedValue({ ...appointment });
-  opdAssessmentMock.findFirst.mockResolvedValue({ doctorName: 'Dr. A. Rao', consultant: 'Dr. Consultant' });
+  renderMock.mockResolvedValue({
+    buffer: PDF_BUFFER, fileName: 'VisitSummary_2026-09-17.pdf', appointment: { ...appointment }, doctorName: 'Dr. A. Rao',
+  });
   patientDetailsMock.findUnique.mockResolvedValue({ name: 'Ramesh Kumar Rao', mobileNo: '9888877777' });
   appAuditLogMock.count.mockResolvedValue(0);
   saveBufferToStorageMock.mockImplementation((_buf: Buffer, subdir: string, name: string) => ({
@@ -143,40 +157,38 @@ describe('sendVisitSummary', () => {
     expect(res.body).toMatchObject({ success: true, template: 'initial', sentTo: '******7777' });
   });
 
-  it('uses the note author as the doctor, sent exactly as stored', async () => {
+  it('sends the PDF the server built, never one from the browser', async () => {
     await run({ appointmentId: 55, pdfBase64: PDF_BASE64 });
 
-    expect(opdAssessmentMock.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { appointmentId: 55 } }));
-    expect(sendDocumentTemplateMock.mock.calls[0][0].bodyParams[1]).toBe('Dr. A. Rao');
+    expect(renderMock).toHaveBeenCalledWith(55);
+    expect(saveBufferToStorageMock.mock.calls[0][0]).toBe(PDF_BUFFER);
   });
 
-  it('never adds a "Dr." prefix the stored name does not have', async () => {
-    opdAssessmentMock.findFirst.mockResolvedValue({ doctorName: 'Meena Shah' });
+  it('uses the doctor name the builder resolved, exactly as stored', async () => {
+    renderMock.mockResolvedValue({ buffer: PDF_BUFFER, fileName: 'VisitSummary_2026-09-17.pdf', appointment: { ...appointment }, doctorName: 'Meena Shah' });
 
-    await run({ appointmentId: 55, pdfBase64: PDF_BASE64 });
+    await run({ appointmentId: 55 });
 
     expect(sendDocumentTemplateMock.mock.calls[0][0].bodyParams[1]).toBe('Meena Shah');
   });
 
-  it('falls back to the assessment consultant, then the booked doctor', async () => {
-    opdAssessmentMock.findFirst.mockResolvedValue({ doctorName: ' ', consultant: 'Dr. Consultant' });
-    await run({ appointmentId: 55, pdfBase64: PDF_BASE64 });
-    expect(sendDocumentTemplateMock.mock.calls[0][0].bodyParams[1]).toBe('Dr. Consultant');
-
-    sendDocumentTemplateMock.mockClear();
-    opdAssessmentMock.findFirst.mockResolvedValue(null);
-    await run({ appointmentId: 55, pdfBase64: PDF_BASE64 });
-    expect(sendDocumentTemplateMock.mock.calls[0][0].bodyParams[1]).toBe('Dr. Booked Consultant');
-  });
-
   it('rejects a visit with no doctor name anywhere', async () => {
-    opdAssessmentMock.findFirst.mockResolvedValue(null);
-    appointmentMock.findUnique.mockResolvedValue({ ...appointment, doctorName: '' });
+    renderMock.mockResolvedValue({ buffer: PDF_BUFFER, fileName: 'x.pdf', appointment: { ...appointment }, doctorName: '-' });
 
-    const res = await run({ appointmentId: 55, pdfBase64: PDF_BASE64 });
+    const res = await run({ appointmentId: 55 });
 
     expect(res.statusCode).toBe(400);
     expect(sendDocumentTemplateMock).not.toHaveBeenCalled();
+  });
+
+  it("passes on the builder's reason (no note saved yet) with its status", async () => {
+    renderMock.mockRejectedValue(new VisitSummaryError(409, 'Save the OPD note before sending or printing the visit summary.'));
+
+    const res = await run({ appointmentId: 55 });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body.error).toContain('Save the OPD note');
+    expect(uploadMediaMock).not.toHaveBeenCalled();
   });
 
   it('sends named parameters when GOBUZZ_OPD_SUMMARY_PARAM_NAMES is set', async () => {
@@ -290,7 +302,7 @@ describe('sendVisitSummary', () => {
   });
 
   it('404s for an unknown appointment', async () => {
-    appointmentMock.findUnique.mockResolvedValue(null);
+    renderMock.mockRejectedValue(new VisitSummaryError(404, 'Appointment not found'));
 
     const res = await run({ appointmentId: 999, pdfBase64: PDF_BASE64 });
 
@@ -299,7 +311,7 @@ describe('sendVisitSummary', () => {
   });
 
   it('rejects an appointment without a PRN', async () => {
-    appointmentMock.findUnique.mockResolvedValue({ ...appointment, prnNumber: null });
+    renderMock.mockRejectedValue(new VisitSummaryError(400, 'This appointment has no PRN'));
 
     const res = await run({ appointmentId: 55, pdfBase64: PDF_BASE64 });
 
@@ -309,7 +321,7 @@ describe('sendVisitSummary', () => {
 
   it('rejects when there is no phone number anywhere', async () => {
     patientDetailsMock.findUnique.mockResolvedValue(null);
-    appointmentMock.findUnique.mockResolvedValue({ ...appointment, phoneNumber: '' });
+    renderMock.mockResolvedValue({ buffer: PDF_BUFFER, fileName: 'x.pdf', appointment: { ...appointment, phoneNumber: '' }, doctorName: 'Dr. A. Rao' });
 
     const res = await run({ appointmentId: 55, pdfBase64: PDF_BASE64 });
 
@@ -317,21 +329,14 @@ describe('sendVisitSummary', () => {
     expect(res.body.error).toContain('No phone number');
   });
 
-  it('rejects a payload that is not a PDF', async () => {
-    const res = await run({ appointmentId: 55, pdfBase64: Buffer.from('<html>nope</html>').toString('base64') });
-
-    expect(res.statusCode).toBe(400);
-    expect(saveBufferToStorageMock).not.toHaveBeenCalled();
-  });
-
   it.each([
     [{ pdfBase64: PDF_BASE64 }],
-    [{ appointmentId: 'abc', pdfBase64: PDF_BASE64 }],
-    [{ appointmentId: 55 }],
-  ])('requires a valid appointmentId and pdfBase64 (%j)', async (body) => {
+    [{ appointmentId: 'abc' }],
+    [{ appointmentId: 0 }],
+  ])('requires a valid appointmentId (%j)', async (body) => {
     const res = await run(body as Record<string, unknown>);
 
     expect(res.statusCode).toBe(400);
-    expect(appointmentMock.findUnique).not.toHaveBeenCalled();
+    expect(renderMock).not.toHaveBeenCalled();
   });
 });

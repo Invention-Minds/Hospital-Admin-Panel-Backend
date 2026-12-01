@@ -34,57 +34,10 @@ export async function buildRecordFile(
   }
 
   if (kind === 'REC_OPD') {
-    const n = await prisma.doctorNote.findUnique({ where: { id: Number(ref) } });
-    if (!n) return null;
-    const doc = n.doctorId ? await prisma.doctor.findUnique({ where: { id: n.doctorId }, select: { name: true, departmentName: true } }) : null;
-    // The rest of the visit (same PRN, same date): vitals, tests ordered, medicines.
-    const [appt, orders, rx] = await Promise.all([
-      prisma.appointment.findFirst({
-        where: { prnNumber: n.prn, date: n.date },
-        orderBy: { id: 'desc' },
-        select: { BPs: true, BPd: true, pulse: true, spo2: true, temp: true, weight: true, RR: true, age: true, gender: true, department: true },
-      }),
-      prisma.investigationOrder.findMany({
-        where: { prn: String(n.prn), date: n.date },
-        select: { labTests: { select: { description: true } }, radiologyTests: { select: { description: true } } },
-      }),
-      prisma.prescription.findMany({
-        where: { prn: String(n.prn), prescribedDate: n.date },
-        select: { tablets: { select: { brandName: true, genericName: true, frequency: true, duration: true, instructions: true } } },
-      }),
-    ]);
-    const vitals = appt
-      ? [
-          appt.BPs && appt.BPd ? `BP ${appt.BPs}/${appt.BPd}` : null,
-          appt.pulse ? `Pulse ${appt.pulse}` : null,
-          appt.spo2 ? `SpO2 ${appt.spo2}%` : null,
-          appt.temp ? `Temp ${appt.temp}` : null,
-          appt.RR ? `RR ${appt.RR}` : null,
-          appt.weight ? `Weight ${appt.weight} kg` : null,
-        ].filter(Boolean).join('   ')
-      : '';
-    let template: { fields: TemplateFieldDef[]; values: Record<string, unknown> } | null = null;
-    if (n.noteTemplateId && n.templatedValues) {
-      try {
-        const t = JSON.parse(n.templatedValues) as { _schema?: TemplateFieldDef[]; _values?: Record<string, unknown> };
-        if (Array.isArray(t._schema) && t._schema.length) template = { fields: t._schema, values: t._values ?? {} };
-      } catch {
-        template = null;
-      }
-    }
-    const buf = await renderOpdNotePdf({
-      patientName, prn, doctorName: doc?.name ?? '-', date: n.date,
-      age: appt?.age ?? null, gender: appt?.gender ?? null, department: doc?.departmentName ?? appt?.department ?? null,
-      chiefComplaints: n.chiefComplaints, diagnosis: n.diagnosis,
-      generalExamination: n.generalExamination, clinicalNotes: n.clinicalNotes, advice: n.advice,
-      cvs: n.cvs, rs: n.rs, cns: n.cns, pa: n.pa,
-      vitals: vitals || null,
-      template,
-      investigations: orders.flatMap((o) => [...o.labTests, ...o.radiologyTests].map((t) => t.description)),
-      medicines: rx.flatMap((p) => p.tablets).map((t) => ({ name: t.brandName || t.genericName, frequency: t.frequency, duration: t.duration, instructions: t.instructions })),
-    });
-    const fileName = `Consultation-${n.date || n.id}.pdf`.replace(/\s+/g, '-');
-    return { filePath: savePrivateFile(buf, fileName).filePath, fileName };
+    const buf = await renderDoctorNotePdf(Number(ref), prn, patientName);
+    if (!buf) return null;
+    const fileName = `Consultation-${buf.date || ref}.pdf`.replace(/\s+/g, '-');
+    return { filePath: savePrivateFile(buf.buffer, fileName).filePath, fileName };
   }
 
   if (kind === 'REC_RX') {
@@ -104,4 +57,155 @@ export async function buildRecordFile(
   }
 
   return null;
+}
+
+type NoteTemplate = { fields: TemplateFieldDef[]; values: Record<string, unknown> };
+
+function parseTemplate(noteTemplateId: string | null, templatedValues: string | null): NoteTemplate | null {
+  if (!noteTemplateId || !templatedValues) return null;
+  try {
+    const t = JSON.parse(templatedValues) as { _schema?: TemplateFieldDef[]; _values?: Record<string, unknown> };
+    return Array.isArray(t._schema) && t._schema.length ? { fields: t._schema, values: t._values ?? {} } : null;
+  } catch {
+    return null;
+  }
+}
+
+const nonBlank = (v: unknown): string | undefined => (v != null && String(v).trim() ? String(v).trim() : undefined);
+
+/** "BP 120/80   Pulse 80 …" — the renderer splits chips on runs of spaces. */
+function vitalsLine(v: { bp?: string; pulse?: string; spo2?: string; temp?: string; rr?: string; weight?: string }): string {
+  return [
+    v.bp ? `BP ${v.bp}` : null,
+    v.pulse ? `Pulse ${v.pulse}` : null,
+    v.spo2 ? `SpO2 ${v.spo2.replace(/%$/, '')}%` : null,
+    v.temp ? `Temp ${v.temp}` : null,
+    v.rr ? `RR ${v.rr}` : null,
+    v.weight ? `Weight ${v.weight.replace(/\s*kg$/i, '')} kg` : null,
+  ].filter(Boolean).join('   ');
+}
+
+/** The rest of a visit (same PRN, same date): appointment vitals, tests ordered, medicines. */
+async function loadVisitExtras(prn: number, date: string) {
+  const [appt, orders, rx] = await Promise.all([
+    prisma.appointment.findFirst({
+      where: { prnNumber: prn, date },
+      orderBy: { id: 'desc' },
+      select: { BPs: true, BPd: true, pulse: true, spo2: true, temp: true, weight: true, RR: true, age: true, gender: true, department: true },
+    }),
+    prisma.investigationOrder.findMany({
+      where: { prn: String(prn), date },
+      select: { labTests: { select: { description: true } }, radiologyTests: { select: { description: true } } },
+    }),
+    prisma.prescription.findMany({
+      where: { prn: String(prn), prescribedDate: date },
+      select: { tablets: { select: { brandName: true, genericName: true, frequency: true, duration: true, instructions: true } } },
+    }),
+  ]);
+  const apptVitals = appt
+    ? vitalsLine({
+        bp: appt.BPs && appt.BPd ? `${appt.BPs}/${appt.BPd}` : undefined,
+        pulse: nonBlank(appt.pulse), spo2: nonBlank(appt.spo2), temp: nonBlank(appt.temp),
+        rr: nonBlank(appt.RR), weight: nonBlank(appt.weight),
+      })
+    : '';
+  return {
+    appt,
+    apptVitals,
+    investigations: orders.flatMap((o) => [...o.labTests, ...o.radiologyTests].map((t) => t.description)),
+    medicines: rx.flatMap((p) => p.tablets).map((t) => ({
+      name: t.brandName || t.genericName, frequency: t.frequency, duration: t.duration, instructions: t.instructions,
+    })),
+  };
+}
+
+/** Consultation summary PDF for a mobile/legacy DoctorNote (the app's design). */
+async function renderDoctorNotePdf(noteId: number, prn: number, patientName: string): Promise<{ buffer: Buffer; date: string } | null> {
+  const n = await prisma.doctorNote.findUnique({ where: { id: noteId } });
+  if (!n) return null;
+  const doc = n.doctorId ? await prisma.doctor.findUnique({ where: { id: n.doctorId }, select: { name: true, departmentName: true } }) : null;
+  const extras = await loadVisitExtras(n.prn, n.date);
+  const buffer = await renderOpdNotePdf({
+    patientName, prn, doctorName: doc?.name ?? '-', date: n.date,
+    age: extras.appt?.age ?? null, gender: extras.appt?.gender ?? null, department: doc?.departmentName ?? extras.appt?.department ?? null,
+    chiefComplaints: n.chiefComplaints, diagnosis: n.diagnosis,
+    generalExamination: n.generalExamination, clinicalNotes: n.clinicalNotes, advice: n.advice,
+    cvs: n.cvs, rs: n.rs, cns: n.cns, pa: n.pa,
+    vitals: extras.apptVitals || null,
+    template: parseTemplate(n.noteTemplateId, n.templatedValues),
+    investigations: extras.investigations,
+    medicines: extras.medicines,
+  });
+  return { buffer, date: n.date };
+}
+
+export class VisitSummaryError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+/**
+ * The patient's consultation summary for one appointment, in the mobile app's
+ * design — used by the web's "Send on WhatsApp" and "Print" so all three match.
+ *
+ * Note source: the web OPD assessment saved for this appointment; otherwise the
+ * DoctorNote for the same PRN + date (mobile app / legacy notes popup).
+ * Throws VisitSummaryError with a reason the doctor can act on.
+ */
+export async function renderVisitSummaryForAppointment(appointmentId: number): Promise<{
+  buffer: Buffer;
+  fileName: string;
+  appointment: { id: number; prnNumber: number; patientName: string; phoneNumber: string | null; date: string; doctorName: string };
+  doctorName: string;
+}> {
+  const appt = await prisma.appointment.findUnique({
+    where: { id: appointmentId },
+    select: { id: true, prnNumber: true, patientName: true, phoneNumber: true, date: true, doctorName: true, department: true, age: true, gender: true },
+  });
+  if (!appt) throw new VisitSummaryError(404, 'Appointment not found');
+  if (!appt.prnNumber) throw new VisitSummaryError(400, 'This appointment has no PRN — capture it before sending the visit summary');
+  const prn = appt.prnNumber;
+
+  const patient = await prisma.patientDetails.findUnique({ where: { prn }, select: { name: true } });
+  const patientName = nonBlank(patient?.name) ?? nonBlank(appt.patientName) ?? 'Patient';
+  const fileName = `VisitSummary_${appt.date}.pdf`;
+  const appointment = { ...appt, prnNumber: prn };
+
+  const a = await prisma.oPDAssessment.findFirst({ where: { appointmentId: appt.id }, orderBy: { id: 'desc' } });
+  if (a) {
+    const doctorName = nonBlank(a.doctorName) ?? nonBlank(a.consultant) ?? nonBlank(appt.doctorName) ?? '-';
+    const extras = await loadVisitExtras(prn, appt.date);
+    const assessmentVitals = vitalsLine({
+      bp: nonBlank(a.bp), pulse: nonBlank(a.pulse) ?? nonBlank(a.hr), spo2: nonBlank(a.spo2),
+      temp: nonBlank(a.temp), rr: nonBlank(a.rr), weight: nonBlank(a.weight),
+    });
+    const buffer = await renderOpdNotePdf({
+      patientName, prn, doctorName, date: appt.date,
+      age: nonBlank(a.age) ?? appt.age ?? null,
+      gender: nonBlank(a.gender) ?? appt.gender ?? null,
+      department: nonBlank(a.department) ?? appt.department ?? null,
+      vitals: assessmentVitals || extras.apptVitals || null,
+      template: parseTemplate(a.noteTemplateId, a.templatedValues),
+      sections: [
+        { label: 'History', value: a.history },
+        { label: 'Examination', value: a.examination },
+        { label: 'Investigation', value: a.investigation },
+        { label: 'Treatment plan', value: a.treatmentPlan },
+      ],
+      investigations: extras.investigations,
+      medicines: extras.medicines,
+    });
+    return { buffer, fileName, appointment, doctorName };
+  }
+
+  const note = await prisma.doctorNote.findFirst({ where: { prn, date: appt.date }, orderBy: { id: 'desc' } });
+  if (note) {
+    const built = await renderDoctorNotePdf(note.id, prn, patientName);
+    if (built) {
+      const doctor = note.doctorId ? await prisma.doctor.findUnique({ where: { id: note.doctorId }, select: { name: true } }) : null;
+      return { buffer: built.buffer, fileName, appointment, doctorName: nonBlank(doctor?.name) ?? nonBlank(appt.doctorName) ?? '-' };
+    }
+  }
+  throw new VisitSummaryError(409, 'Save the OPD note before sending or printing the visit summary.');
 }
