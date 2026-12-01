@@ -178,6 +178,10 @@ export async function renderOpdNotePdf(input: {
   pa?: string | null;
   vitals?: string | null;
   template?: { fields: TemplateFieldDef[]; values: Record<string, unknown> } | null;
+  /** Extra free-text sections (the web OPD form's History / Examination /
+   *  Investigation / Treatment plan). A drawn value (data:image) prints as the
+   *  drawing. Ignored when a template is set, like the other note fields. */
+  sections?: { label: string; value: string | null | undefined }[];
   investigations?: string[];
   medicines?: Medicine[];
 }): Promise<Buffer> {
@@ -277,6 +281,22 @@ export async function renderOpdNotePdf(input: {
       doc.moveDown(0.3);
     }
     block('Clinical notes', input.clinicalNotes);
+    for (const s of input.sections ?? []) {
+      const v = typeof s.value === 'string' ? s.value.trim() : '';
+      if (!v) continue;
+      if (v.startsWith('data:image')) {
+        heading(s.label);
+        room(170);
+        try {
+          doc.image(Buffer.from(v.split(',')[1] ?? '', 'base64'), X0, doc.y, { fit: [320, 160] });
+          doc.y += 166;
+        } catch {
+          body('(drawing could not be printed)');
+        }
+      } else {
+        block(s.label, v);
+      }
+    }
   }
 
   // Investigations (two columns)
