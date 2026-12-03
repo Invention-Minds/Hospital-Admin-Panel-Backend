@@ -2,7 +2,7 @@ import { Router, RequestHandler, Request, Response } from 'express';
 import multer from 'multer';
 import { authenticateToken } from '../../middleware/middleware';
 import { requireRole } from '../../middleware/require-role';
-import { runHmisImport, lastHmisImport } from './hmis-import.service';
+import { runHmisImport, lastHmisImport, closeLeftAdmissions, type LeftOutcome } from './hmis-import.service';
 import { HmisExportError } from './hmis-export-parser';
 
 /**
@@ -10,6 +10,8 @@ import { HmisExportError } from './hmis-export-parser';
  *
  *   POST /preview  multipart `files` (1–6 exports) → what would change
  *   POST /apply    same files → applies the plan
+ *   POST /close-left  { rows: [{ admissionId, outcome: discharged|expired }] }
+ *                  closes patients no longer in HMIS occupancy (staff-ticked)
  *   GET  /status   last applied import (time, who, counts)
  *
  * Files are parsed in memory and never stored (they carry patient data).
@@ -62,6 +64,26 @@ const handle = (apply: boolean) => async (req: Request, res: Response): Promise<
 
 router.post('/preview', authenticateToken, importer, uploadFiles, handle(false));
 router.post('/apply', authenticateToken, importer, uploadFiles, handle(true));
+// Close admissions ticked on the "not in HMIS occupancy" list.
+router.post('/close-left', authenticateToken, importer, async (req: Request, res: Response) => {
+  const raw = (req.body?.rows ?? []) as Array<{ admissionId?: unknown; outcome?: unknown }>;
+  const rows = Array.isArray(raw)
+    ? raw
+        .filter((r) => typeof r?.admissionId === 'string' && (r.outcome === 'discharged' || r.outcome === 'expired'))
+        .map((r) => ({ admissionId: r.admissionId as string, outcome: r.outcome as LeftOutcome }))
+    : [];
+  if (!rows.length) {
+    res.status(400).json({ message: 'Tick at least one patient and choose Discharged or Expired' });
+    return;
+  }
+  try {
+    res.status(200).json(await closeLeftAdmissions(rows, req));
+  } catch (error) {
+    console.error('[hmis-import] close-left failed:', error);
+    res.status(500).json({ message: 'Could not close the admissions' });
+  }
+});
+
 router.get('/status', authenticateToken, async (_req, res) => {
   try {
     res.status(200).json(await lastHmisImport());

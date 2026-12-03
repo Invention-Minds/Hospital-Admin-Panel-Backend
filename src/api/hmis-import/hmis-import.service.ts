@@ -22,7 +22,10 @@ import { matchWard, wardCodeFor, type WardLike } from './ward-matcher';
  *   • Ward matched with ward-matcher (no near-duplicates); missing wards and
  *     beds are created. Occupancy gives the current bed → a different bed is a transfer.
  *   • A row in the discharge export discharges the admission and frees the bed.
- *   • A patient missing from occupancy is only flagged, never auto-discharged.
+ *   • A patient missing from occupancy is only flagged, never auto-discharged;
+ *     staff tick the ones who left and close them (closeLeftAdmissions).
+ *   • An upload without Current Occupancy or Discharge Summary is warned
+ *     about: without them, people who left or moved can't be detected.
  */
 
 export type ImportAction = 'ADMIT' | 'TRANSFER' | 'DISCHARGE' | 'UNCHANGED' | 'REVIEW' | 'SKIP';
@@ -37,10 +40,15 @@ export interface ImportItem {
   fromBed?: string;
   note?: string;
   error?: string;
+  /** Set on "admitted in DocMinds but not in HMIS occupancy" rows — staff may close these. */
+  leftHmis?: boolean;
+  admissionId?: string;
 }
 
 export interface ImportResult {
   applied: boolean;
+  /** Files missing from the upload, and what can't be detected without them. */
+  warnings: string[];
   files: Array<{ name: string; kind: string; rows: number }>;
   summary: Record<ImportAction, number> & { newWards: number; newBeds: number; newPatients: number; failed: number; diagnosisFilled?: number };
   wards: Array<{ hmisName: string; matchedTo: string | null; how: string }>;
@@ -170,7 +178,7 @@ export async function runHmisImport(
       : Promise.resolve([]),
     prisma.ipdAdmission.findMany({
       where: { status: { in: LIVE } },
-      select: { id: true, admissionNo: true, hmisAdmissionId: true, bedId: true, sourceModule: true, prn: true },
+      select: { id: true, admissionNo: true, hmisAdmissionId: true, bedId: true, wardId: true, sourceModule: true, prn: true },
     }),
   ]);
 
@@ -272,15 +280,41 @@ export async function runHmisImport(
     }
   }
 
+  // Everyone DocMinds still has admitted (however they were admitted) who is
+  // not in the occupancy export: they left, died or moved without a discharge
+  // row reaching us. Listed for staff to tick and close — never auto-closed.
   if (hasOccupancy) {
-    for (const a of liveRows) {
+    const gone = liveRows.filter((a) => {
       const no = a.hmisAdmissionId ?? a.admissionNo;
-      if (a.sourceModule !== SOURCE || current.has(no) || discharges.has(no)) continue;
+      return !current.has(no) && !current.has(a.admissionNo) && !discharges.has(no) && !discharges.has(a.admissionNo);
+    });
+    const gonePrns = Array.from(new Set(gone.map((a) => Number.parseInt(a.prn ?? '', 10)).filter((n) => !Number.isNaN(n))));
+    const goneNames = gonePrns.length
+      ? new Map((await prisma.patientDetails.findMany({ where: { prn: { in: gonePrns } }, select: { prn: true, name: true } }))
+          .map((p) => [String(p.prn), p.name ?? '']))
+      : new Map<string, string>();
+    for (const a of gone) {
+      const ward = wardRows.find((w) => w.id === a.wardId);
+      const bed = ward?.beds.find((b) => b.id === a.bedId);
       items.push({
-        action: 'REVIEW', hmisAdmissionNo: no, prn: a.prn, patientName: '', ward: '', bed: '',
-        note: 'Not in HMIS occupancy any more — discharge it in DocMinds if the patient has left',
+        action: 'REVIEW', leftHmis: true, admissionId: a.id,
+        hmisAdmissionNo: a.hmisAdmissionId ?? a.admissionNo, prn: a.prn,
+        patientName: goneNames.get(String(Number.parseInt(a.prn ?? '', 10))) ?? '',
+        ward: ward?.wardName ?? '', bed: bed?.bedNumber ?? '',
+        note: a.sourceModule === SOURCE
+          ? 'Not in HMIS occupancy any more — tick and close if the patient has left'
+          : 'Admitted in DocMinds, not in HMIS occupancy — tick and close if the patient has left',
       });
     }
+  }
+
+  const kinds = new Set(parsed.map((p) => p.kind));
+  const warnings: string[] = [];
+  if (!kinds.has('OCCUPANCY')) {
+    warnings.push('No Current Occupancy file — bed changes and patients who left HMIS can\'t be found. Add it for a complete import.');
+  }
+  if (!kinds.has('DISCHARGES')) {
+    warnings.push('No Discharge Summary file — discharges and deaths in HMIS are not applied. Add today\'s Discharge Summary.');
   }
 
   const newWardNames = [...wardFor.entries()].filter(([, v]) => !v.ward).map(([k]) => [...hmisWardNames].find((n) => n.toLowerCase() === k)!);
@@ -289,6 +323,7 @@ export async function runHmisImport(
   const count = (a: ImportAction) => items.filter((i) => i.action === a).length;
   const result: ImportResult = {
     applied: false,
+    warnings,
     files: parsed.map((p) => ({ name: p.name, kind: p.kind, rows: p.rows.length })),
     summary: {
       ADMIT: count('ADMIT'), TRANSFER: count('TRANSFER'), DISCHARGE: count('DISCHARGE'),
@@ -448,6 +483,42 @@ export async function runHmisImport(
 }
 
 const ORDER: ImportAction[] = ['REVIEW', 'ADMIT', 'TRANSFER', 'DISCHARGE', 'SKIP', 'UNCHANGED'];
+
+export type LeftOutcome = 'discharged' | 'expired';
+
+/**
+ * Close admissions staff ticked on the "not in HMIS occupancy" list:
+ * discharged or expired, bed freed, diet ended — same as an HMIS discharge
+ * row. Only admissions still live are touched (a second click is harmless).
+ */
+export async function closeLeftAdmissions(
+  rows: Array<{ admissionId: string; outcome: LeftOutcome }>,
+  req: Request,
+): Promise<{ closed: number; skipped: number }> {
+  const actor = req.user?.username ?? 'hmis-import';
+  let closed = 0;
+  let skipped = 0;
+  for (const r of rows) {
+    const adm = await prisma.ipdAdmission.findUnique({
+      where: { id: r.admissionId },
+      select: { id: true, status: true, bedId: true, admissionNo: true },
+    });
+    if (!adm || !LIVE.includes(adm.status)) { skipped++; continue; }
+    await prisma.ipdAdmission.update({ where: { id: adm.id }, data: { status: r.outcome, updatedBy: actor } });
+    if (adm.bedId) await prisma.ipdBed.update({ where: { id: adm.bedId }, data: { status: 'available' } }).catch(() => undefined);
+    await closeDietOnDischarge(adm.id);
+    await auditLog(req, {
+      module: 'hmis-import',
+      action: 'CLOSE_LEFT',
+      entityType: 'IpdAdmission',
+      entityId: adm.id,
+      payload: { admissionNo: adm.admissionNo, from: adm.status, to: r.outcome },
+      notes: `Not in HMIS occupancy — closed as ${r.outcome}`,
+    });
+    closed++;
+  }
+  return { closed, skipped };
+}
 
 /** Last applied import, for the "Last import: 42 min ago" banner. */
 export async function lastHmisImport(): Promise<{ at: Date; by: string | null; summary: unknown } | null> {
