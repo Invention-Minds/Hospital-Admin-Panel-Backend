@@ -26,6 +26,9 @@ import { requireDownloadGrant } from '../../middleware/require-download-grant';
 
 const router = express.Router();
 
+// Every ward/bed route requires login (beds expose current inpatients).
+router.use(authenticateToken);
+
 // Ward routes
 router.get('/wards', getAllWards);
 router.get('/ward/:wardId', getWardDetails);

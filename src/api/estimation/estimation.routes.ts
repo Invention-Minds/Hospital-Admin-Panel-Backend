@@ -10,9 +10,9 @@ router.get('/department/:departmentId/:estimationType', authenticateToken, getEs
 router.post('/estimation-details', authenticateToken, createEstimationDetails);
 router.get('/get-confirmed',authenticateToken,getTodayConfirmedEstimations);
 router.get('/confirmed-estimations',authenticateToken, confirmedEstimations);
-router.post('/ot-details', createOTDetails);
-router.put("/ot-details/update", updateOTDetails);
-router.put("/ot-details/start-finish", updateOTStartFinish);
+router.post('/ot-details', authenticateToken, createOTDetails);
+router.put("/ot-details/update", authenticateToken, updateOTDetails);
+router.put("/ot-details/start-finish", authenticateToken, updateOTStartFinish);
 router.get('/opd-estimation',authenticateToken, getopdEstimation);
 router.get('/status-estimation',authenticateToken, getStatusEstimation)
 router.get('/',authenticateToken, getAllEstimationDetails);
@@ -27,7 +27,7 @@ router.put("/estimation-details/:estimationId/confirm", authenticateToken, estCo
 // Estimation → IPD admission (refer, NABH WF-2) + linkage status for the UI.
 router.post("/estimation-details/:estimationId/refer-for-admission", authenticateToken, referEstimationForAdmission);
 router.get("/estimation-details/:estimationId/links", authenticateToken, getEstimationLinks);
-router.put('/estimation-details/:estimationId/updateDate', updateSurgeryDate);
+router.put('/estimation-details/:estimationId/updateDate', authenticateToken, updateSurgeryDate);
 router.post('/new-estimation-details', authenticateToken, createNewEstimationDetails);
 router.post('/generate-pdf',authenticateToken, generateEstimationPDF)
 router.get('/department/:estimationType', authenticateToken, getEstimationsByType);

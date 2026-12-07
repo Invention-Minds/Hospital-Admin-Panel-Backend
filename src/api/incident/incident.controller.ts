@@ -8,7 +8,6 @@ import {
 } from '../_shared/quality-roles';
 import { auditLog, auditLogSystem } from '../../service/app-audit';
 import { isValidSubCategory } from '../../service/incident-taxonomy';
-import bucket from '../../config/googeCloudStorage';
 import {
   assertUnit, resolveUnitId, isHodOfUnit, unitHeadUserIds, caseUnitSummary, escalationTimeline,
 } from '../../service/quality-escalation';
@@ -16,6 +15,8 @@ import { HARM_LEVELS, isHarmLevel, severityFromHarm, type HarmLevel } from '../.
 import {
   closureCapaProblem, scheduleEffectivenessReviews, cancelPendingReviews,
 } from '../../service/incident-capa';
+import { saveUploadToServer, saveBufferToStorage, fileUrl } from '../../service/local-file-store';
+import { sniffFileType, randomToken, safeStem } from '../../service/upload-safety';
 
 // ─── Phase 3 — Notifications helper ────────────────────────────────────
 // Shared by manual raise, auto-rule raise, and status changes. Best-effort:
@@ -141,6 +142,29 @@ const EVIDENCE_MIME_TYPES = new Set([
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   'text/plain', 'text/csv',
 ]);
+
+/**
+ * Extension for an allowed Word/Excel/text evidence file, only if its bytes
+ * match: .docx/.xlsx are ZIP files ("PK" header), .doc/.xls are OLE
+ * (D0 CF 11 E0), and text/csv must not contain markup. Null = reject.
+ */
+function officeOrTextExt(mime: string, buf: Buffer): string | null {
+  const zip = buf.length > 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04;
+  const ole = buf.length > 4 && buf[0] === 0xd0 && buf[1] === 0xcf && buf[2] === 0x11 && buf[3] === 0xe0;
+  switch (mime) {
+    case 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': return zip ? '.docx' : null;
+    case 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': return zip ? '.xlsx' : null;
+    case 'application/msword': return ole ? '.doc' : null;
+    case 'application/vnd.ms-excel': return ole ? '.xls' : null;
+    case 'text/plain':
+    case 'text/csv': {
+      const head = buf.subarray(0, 4096).toString('utf8');
+      if (/<\s*(script|html|svg|iframe|body|img)\b/i.test(head)) return null;
+      return mime === 'text/csv' ? '.csv' : '.txt';
+    }
+    default: return null;
+  }
+}
 
 class ValidationError extends Error {}
 
@@ -963,18 +987,23 @@ export const uploadIncidentEvidence = async (req: Request, res: Response): Promi
       return;
     }
 
-    // Push to GCS — same pattern as investigation-result.controller.uploadResult.
-    const safeName = file.originalname.replace(/[^\w.\-]/g, '_');
+    // Stored on this (JMRH) server under PDF_STORAGE_DIR/incidents/<date>/ —
+    // was the shared GCS bucket. /files is public, so the extension must come
+    // from what the file really is, never from the uploaded name.
     const datePath = new Date().toISOString().slice(0, 10);
-    const objectName = `incidents/${datePath}/${Date.now()}-${crypto.randomBytes(6).toString('hex')}-${safeName}`;
-    const blob = bucket.file(objectName);
-    const stream = blob.createWriteStream({ resumable: false, contentType: file.mimetype });
-    await new Promise<void>((resolve, reject) => {
-      stream.on('error', reject);
-      stream.on('finish', () => resolve());
-      stream.end(file.buffer);
-    });
-    const url = `https://storage.googleapis.com/${bucket.name}/${objectName}`;
+    const sniffed = sniffFileType(file.buffer);
+    let url: string;
+    if (sniffed && (sniffed === 'application/pdf' || sniffed.startsWith('image/'))) {
+      url = saveUploadToServer(file.buffer, `incidents/${datePath}`, file.originalname, sniffed, req).url;
+    } else {
+      const ext = officeOrTextExt(file.mimetype, file.buffer);
+      if (!ext) {
+        res.status(400).json({ message: 'The file content does not match its type — upload an image, PDF, Word/Excel document or text file' });
+        return;
+      }
+      const stored = saveBufferToStorage(file.buffer, `incidents/${datePath}`, `${randomToken()}-${safeStem(file.originalname)}${ext}`);
+      url = fileUrl(stored.relativeUrl, req);
+    }
 
     const newLink: EvidenceLink = {
       label: req.body?.label?.toString().trim() || file.originalname,

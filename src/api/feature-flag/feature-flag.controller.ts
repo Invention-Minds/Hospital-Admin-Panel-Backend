@@ -30,7 +30,7 @@ async function isAdmin(actorId: number | undefined): Promise<boolean> {
     where: { id: actorId },
     select: { role: true },
   });
-  return user?.role === 'super_admin' || user?.role === 'sub_admin';
+  return user?.role === 'super_admin';
 }
 
 /**

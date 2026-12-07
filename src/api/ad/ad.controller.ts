@@ -5,6 +5,7 @@ const fs = require("fs");
 const path = require("path");
 import { loadTv } from '../appointments/appointment.controller';
 import { saveFileToStorage } from '../../service/local-file-store';
+import { allowedType, randomObjectName, SniffedType } from '../../service/upload-safety';
 
 // --- DEPRECATED: external FTP upload (replaced by local-file-store) ---------
 // Kept for reference. Files now live on the API server under PDF_STORAGE_DIR
@@ -166,12 +167,29 @@ export const uploadMediaAd = async (req: any, res: any) => {
 
             const uploadedFiles = Array.isArray(files.file) ? files.file : [files.file];
 
-            const file = files.file[0];
-            console.log(file)
+            // Type from each file's bytes, never the client's filename — /files
+            // is public, so an .html/.svg/.js upload would be served from our
+            // domain. Reject the whole batch if any file is not an image/video.
+            const allowed: SniffedType[] = type === "image"
+                ? ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
+                : ['video/mp4', 'video/webm'];
+            const typed: { path: string; type: SniffedType; name: string | null }[] = [];
+            for (const f of uploadedFiles) {
+                const head = Buffer.alloc(16);
+                const fd = fs.openSync(f.filepath, 'r');
+                try { fs.readSync(fd, head, 0, 16, 0); } finally { fs.closeSync(fd); }
+                const t = allowedType(head, allowed);
+                if (!t) {
+                    for (const g of uploadedFiles) fs.promises.unlink(g.filepath).catch(() => {});
+                    return res.status(400).json({ error: `Unsupported file type for a ${type} ad` });
+                }
+                typed.push({ path: f.filepath, type: t, name: f.originalFilename });
+            }
+
             const uploadedUrls: string[] = [];
-            for (const file of uploadedFiles) {
-                const tempFilePath = file.filepath;
-                const fileName = file.originalFilename;
+            for (const file of typed) {
+                const tempFilePath = file.path;
+                const fileName = randomObjectName('', file.name, file.type);
 
                 // --- DEPRECATED FTP upload (kept for reference) ---
                 // const remoteFilePath = `/public_html/docminds/ads_image/${fileName}`;
@@ -181,7 +199,7 @@ export const uploadMediaAd = async (req: any, res: any) => {
 
                 // Store on the API server; serve via /files (saveFileToStorage
                 // copies the temp file then removes it).
-                const stored = saveFileToStorage(tempFilePath, 'ads_image', fileName || `ad_${Date.now()}`);
+                const stored = saveFileToStorage(tempFilePath, 'ads_image', fileName);
                 uploadedUrls.push(stored.relativeUrl);
             }
 

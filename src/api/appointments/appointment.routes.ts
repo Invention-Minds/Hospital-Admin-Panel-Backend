@@ -50,8 +50,10 @@ import { requireClinicalActor } from '../../middleware/audit-guard';
 import { requireDownloadGrant } from '../../middleware/require-download-grant';
 
 const router = Router();
+// SSE stays public for now — the browser EventSource API cannot send an
+// Authorization header. Needs a short-lived stream ticket (follow-up).
 router.get('/updates', registerForUpdates);
-router.post('/notify-consultation-start', broadcastConsultationStart);
+router.post('/notify-consultation-start', authenticateToken, broadcastConsultationStart);
 // Both stay public — anonymous website booking must keep working. optionalAuth
 // only decodes a token when one is sent (the admin panel always does), so a
 // staff booking is attributed to that user in the lifecycle trail instead of
@@ -61,10 +63,10 @@ router.post('/new', optionalAuth, createNewAppointment);
 // Sends a clinical document to the patient — needs an identified actor for the
 // audit row that records every send.
 router.post('/send-visit-summary', authenticateToken, requireClinicalActor, sendVisitSummary);
-router.put('/bulk-updates-accept', bulkUpdateAccepted);
+router.put('/bulk-updates-accept', authenticateToken, bulkUpdateAccepted);
 router.get('/', authenticateToken, getAppointments);
 router.put('/bulk-cancel', authenticateToken, bulkUpdateCancel)
-router.put('/bulk-update', bulkUpdateAppointments);
+router.put('/bulk-update', authenticateToken, bulkUpdateAppointments);
 router.put('/:id', authenticateToken, updateAppointment);
 router.delete('/:id', authenticateToken, deleteAppointment);
 router.get('/total', authenticateToken, getTotalAppointments);
@@ -92,20 +94,20 @@ router.get('/pending', authenticateToken, getPendingAppointments);
 router.get('/checkin-reports', authenticateToken, getCheckedInAppointmentsByDateRange);
 router.get('/mhc-appts',authenticateToken, confirmedMhc);
 router.get('/by-user', authenticateToken, getAppointmentsByUser);
-router.get('/by-doctor', getDoctorReport);
+router.get('/by-doctor', authenticateToken, getDoctorReport);
 router.get('/by-doctor-today', authenticateToken, getDoctorTodayReport);
 router.get('/slotsbyappointments',authenticateToken,getAppointmentsBySlot)
-router.get('/appts-by-serviceId', getAppointmentByServiceId)
+router.get('/appts-by-serviceId', authenticateToken, getAppointmentByServiceId)
 router.put('/:id/lock', authenticateToken, lockAppointment);
 router.put('/:id/unlock', authenticateToken, unlockAppointment);
-router.put('/:id/schedule-completion', scheduleCompletion);
+router.put('/:id/schedule-completion', authenticateToken, scheduleCompletion);
 router.put('/:id/checkin', authenticateToken, checkInAppointment);
 // Correction for a check-in on the wrong appointment. Reception (sub_admin)
 // and admin can both do it; super_admin passes by default. Doctors cannot.
 router.put('/:id/undo-checkin', authenticateToken, requireRole({ roles: ['admin', 'sub_admin'] }), undoCheckIn);
-router.put('/:id/waitingTime', updateExtraWaitingTime);
-router.get('/notifications', getAllNotifications);
-router.delete('/notifications/:id', deleteNotification);
+router.put('/:id/waitingTime', authenticateToken, updateExtraWaitingTime);
+router.get('/notifications', authenticateToken, getAllNotifications);
+router.delete('/notifications/:id', authenticateToken, deleteNotification);
 // Lifecycle trail. All must stay ABOVE the catch-all '/:appointmentId'.
 router.post('/event-summary', authenticateToken, getAppointmentEventSummary);
 router.get('/reschedule-report', authenticateToken, getAppointmentEventReport);

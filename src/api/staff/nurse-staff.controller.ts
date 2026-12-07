@@ -4,6 +4,8 @@ import prisma from '../../service/prisma-client';
 import { auditLog } from '../../service/app-audit';
 import { NURSE, NURSE_SUBTYPES, isNurse } from '../_shared/nursing-roles';
 import { normalizeEmail } from '../../service/account-security.service';
+import { passwordPolicyError } from '../../service/account-security.service';
+import { revokeAllMobileRefreshTokens } from '../login/login.repository';
 
 // Phase 9.10 — Nurse / clinical-staff admin.
 //
@@ -121,8 +123,9 @@ export const createNurse = async (req: Request, res: Response): Promise<void> =>
       res.status(400).json({ message: 'username is required' });
       return;
     }
-    if (!body.password || body.password.length < 6) {
-      res.status(400).json({ message: 'password must be at least 6 characters' });
+    const pwPolicy = passwordPolicyError(body.password);
+    if (pwPolicy || !body.password) {
+      res.status(400).json({ message: pwPolicy ?? 'password is required' });
       return;
     }
     if (!body.fullName?.trim()) {
@@ -340,8 +343,9 @@ export const resetNursePassword = async (req: Request, res: Response): Promise<v
     const id = Number(req.params.id);
     if (Number.isNaN(id)) { res.status(400).json({ message: 'Invalid id' }); return; }
     const body = req.body as { newPassword?: string };
-    if (!body.newPassword || body.newPassword.length < 6) {
-      res.status(400).json({ message: 'newPassword must be at least 6 characters' });
+    const policy = passwordPolicyError(body.newPassword);
+    if (policy || !body.newPassword) {
+      res.status(400).json({ message: policy ?? 'newPassword is required' });
       return;
     }
     const existing = await prisma.user.findUnique({ where: { id }, select: { id: true, subAdminType: true } });
@@ -357,6 +361,8 @@ export const resetNursePassword = async (req: Request, res: Response): Promise<v
         updatedBy: req.user?.username ?? null,
       },
     });
+    // End the nurse's phone sessions opened with the old password.
+    await revokeAllMobileRefreshTokens(id);
     await auditLog(req, {
       module: 'staff', action: 'RESET_PASSWORD', entityType: 'NurseUser',
       entityId: String(id), payload: null,

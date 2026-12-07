@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import prisma from '../../service/prisma-client';
 import { getClinicalActor, stripAuditFields } from '../../middleware/audit-guard';
+import { pickUpdatable } from '../../service/safe-update';
 
 
 
@@ -12,7 +13,7 @@ export const createERAssessment = async (req: Request, res: Response) => {
 
     const er = await prisma.eRAssessment.create({
       data: {
-        ...stripAuditFields({ ...req.body }),
+        ...pickUpdatable('ERAssessment', req.body),
         createdBy: actorId, // ERAssessment.createdBy is Int — store JWT id
       },
     });
@@ -46,7 +47,7 @@ export const updateERAssessment = async (req: Request, res: Response) => {
     const { id } = req.params;
     const er = await prisma.eRAssessment.update({
       where: { id: Number(id) },
-      data: stripAuditFields({ ...req.body }),
+      data: pickUpdatable('ERAssessment', req.body),
     });
     res.json(er);
   } catch (err: any) {

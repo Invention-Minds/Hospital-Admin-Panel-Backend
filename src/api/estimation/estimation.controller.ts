@@ -12,6 +12,9 @@ import { notifyPendingAppointments } from '../appointments/appointment.controlle
 import { loadOtTV } from '../appointments/appointment.controller';
 import { proposeFromEstimation } from '../conversion/estimation-to-ipd';
 import moment from 'moment-timezone';
+import { randomToken } from '../../service/upload-safety';
+import { resolveStoredFilePath } from '../../service/local-file-store';
+import { pickUpdatable } from '../../service/safe-update';
 
 /**
  * Indian financial year (1 April – 31 March), by IST date, as used in
@@ -519,7 +522,8 @@ export const updateEstimationDetails = async (req: Request, res: Response) => {
         // Update dynamic fields
         const updatedEstimation = await prisma.estimationDetails.update({
             where: { estimationId },
-            data: updateFields, // Pass the fields dynamically
+            // Only this model's own columns — no relation writes, no id/audit fields.
+            data: pickUpdatable('EstimationDetails', updateFields, ['estimationId']),
         });
 
         // Handle updating inclusions
@@ -1275,7 +1279,9 @@ export const generateEstimationPDF = async (req: Request, res: Response) => {
             .replace(/[^A-Za-z0-9._-]+/g, "_")
             .replace(/_+/g, "_")
             .replace(/^_|_$/g, "");
-        const fileName = `Estimation_${sanitizedEstimationId}.pdf`;
+        // Random suffix: /files is served publicly by nginx, and estimation IDs
+        // are sequential — without it every patient's estimate is guessable.
+        const fileName = `Estimation_${sanitizedEstimationId}_${randomToken()}.pdf`;
         const storageDir = process.env.PDF_STORAGE_DIR || "/var/www/docminds/pdfs";
         const estimationDir = path.join(storageDir, "estimations");
         fs.mkdirSync(estimationDir, { recursive: true });
@@ -2162,7 +2168,15 @@ Additional treatments may be suggested by the doctor, depending on the patient�
 
             // GoBuzz path: upload the local PDF inside sendEstimationViaGoBuzz so Meta gets
             // the bytes directly (avoids the "media upload error" we saw with document.link).
+            const previous = await prisma.estimationDetails
+                .findUnique({ where: { estimationId }, select: { pdfLink: true } })
+                .catch(() => null);
             await savePdfToDatabase(estimationId, pdfPath);
+            // Remove the superseded PDF (older ones may have a guessable name).
+            const oldPath = resolveStoredFilePath(previous?.pdfLink);
+            if (oldPath && oldPath !== tempFilePath) {
+                fs.promises.unlink(oldPath).catch(() => { /* already gone */ });
+            }
 
             let whatsappResult: any = null;
             try {

@@ -151,7 +151,22 @@ const X0 = 40;
 const X1 = 555;
 const W = X1 - X0;
 
-type Medicine = { name: string; frequency: string; duration: string; instructions?: string | null };
+type Medicine = {
+  name: string;
+  frequency: string;
+  duration: string;
+  instructions?: string | null;
+  quantity?: number | null;
+  /** 'ml' | 'g' | 'nos' — null/'nos' prints the bare number. */
+  quantityUnit?: string | null;
+};
+
+/** "100 ml", "10" — blank when there is no quantity. */
+function fmtQty(m: Medicine): string {
+  if (m.quantity == null || !Number.isFinite(Number(m.quantity)) || Number(m.quantity) <= 0) return '—';
+  const unit = (m.quantityUnit ?? '').trim();
+  return unit && unit !== 'nos' ? `${m.quantity} ${unit}` : String(m.quantity);
+}
 
 /**
  * The patient's consultation summary (sent on WhatsApp as the visit summary).
@@ -184,6 +199,10 @@ export async function renderOpdNotePdf(input: {
   sections?: { label: string; value: string | null | undefined }[];
   investigations?: string[];
   medicines?: Medicine[];
+  /** Doctor's KMC registration number, printed under their name. */
+  doctorKmc?: string | null;
+  /** Absolute path of the doctor's uploaded signature image, drawn above their name. */
+  doctorSignPath?: string | null;
 }): Promise<Buffer> {
   const doc = new PDFDocument({ size: 'A4', margins: { top: PAGE_TOP, bottom: 842 - PAGE_BOTTOM, left: X0, right: 595 - X1 } });
   const letterhead = path.join(ASSETS, 'JMRH Letterhead.jpg');
@@ -327,10 +346,11 @@ export async function renderOpdNotePdf(input: {
     heading('Medicines prescribed');
     const cols = [
       { t: '#', w: 22 },
-      { t: 'Medicine', w: 178 },
-      { t: 'Dose (M-A-N)', w: 85 },
-      { t: 'Duration', w: 75 },
-      { t: 'Instructions', w: W - 22 - 178 - 85 - 75 },
+      { t: 'Medicine', w: 160 },
+      { t: 'Dose (M-A-N)', w: 80 },
+      { t: 'Duration', w: 70 },
+      { t: 'Qty', w: 50 },
+      { t: 'Instructions', w: W - 22 - 160 - 80 - 70 - 50 },
     ];
     const headRow = () => {
       room(22);
@@ -345,7 +365,7 @@ export async function renderOpdNotePdf(input: {
     };
     headRow();
     meds.forEach((m, i) => {
-      const vals = [String(i + 1), m.name, m.frequency, m.duration, m.instructions?.trim() || '—'];
+      const vals = [String(i + 1), m.name, m.frequency, m.duration, fmtQty(m), m.instructions?.trim() || '—'];
       doc.font('R').fontSize(9.5);
       const h = Math.max(22, ...vals.map((v, k) => doc.heightOfString(v, { width: cols[k].w - 12 }) + 12));
       if (doc.y + h > PAGE_BOTTOM) { doc.addPage(); headRow(); }
@@ -367,14 +387,33 @@ export async function renderOpdNotePdf(input: {
 
   if (!input.template) block('Advice', input.advice);
 
-  // Closing note + signature line
-  room(70);
+  // Closing note + signature block (signature image, name, KMC no.)
+  const signPath = input.doctorSignPath && fs.existsSync(input.doctorSignPath) ? input.doctorSignPath : null;
+  room(signPath ? 120 : 80);
   doc.moveDown(0.6);
   const sy = doc.y;
   doc.font('R').fontSize(8.5).fillColor(MUTED)
     .text('This is a summary of your out-patient consultation for your reference. Take medicines only as prescribed. In an emergency, come to the hospital or call the number below.', X0, sy, { width: W * 0.58 });
-  doc.font('B').fontSize(10).fillColor(INK).text(input.doctorName, X0 + W * 0.64, sy + 4, { width: W * 0.36, align: 'right' });
-  doc.font('R').fontSize(8.5).fillColor(MUTED).text(`Consultant${input.department ? ` · ${input.department}` : ''}`, X0 + W * 0.64, doc.y, { width: W * 0.36, align: 'right' });
+  const noteBottom = doc.y;
+  const signX = X0 + W * 0.64;
+  const signW = W * 0.36;
+  let ny = sy + 4;
+  if (signPath) {
+    try {
+      // Right-aligned, at most 140×45 so a large scan can't push the page.
+      doc.image(signPath, signX + signW - 140, sy, { fit: [140, 45], align: 'right', valign: 'bottom' });
+      ny = sy + 49;
+    } catch {
+      /* unreadable image — print the name block without it */
+    }
+  }
+  doc.font('B').fontSize(10).fillColor(INK).text(input.doctorName, signX, ny, { width: signW, align: 'right' });
+  doc.font('R').fontSize(8.5).fillColor(MUTED).text(`Consultant${input.department ? ` · ${input.department}` : ''}`, signX, doc.y, { width: signW, align: 'right' });
+  if (input.doctorKmc?.trim()) {
+    doc.font('R').fontSize(8.5).fillColor(MUTED).text(`KMC No: ${input.doctorKmc.trim()}`, signX, doc.y, { width: signW, align: 'right' });
+  }
+  doc.x = X0;
+  doc.y = Math.max(doc.y, noteBottom);
 
   return toBuffer(doc);
 

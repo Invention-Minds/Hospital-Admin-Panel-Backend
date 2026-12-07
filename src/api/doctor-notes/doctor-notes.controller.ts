@@ -3,6 +3,7 @@ import prisma from '../../service/prisma-client';
 import { getClinicalActor, stripAuditFields } from '../../middleware/audit-guard';
 import { snapshotTemplateFields } from '../note-template/note-template.controller';
 import { pushOpdNotesReady } from '../../service/record-push.service';
+import { pickUpdatable } from '../../service/safe-update';
 
 
 /**
@@ -48,7 +49,7 @@ export const createDoctorNote = async (req: Request, res: Response) => {
       // make the literal too narrow for Prisma's strict checked input type.
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       data: {
-        ...body,
+        ...pickUpdatable('DoctorNote', body),
         ...(snap.noteTemplateId && { noteTemplateId: snap.noteTemplateId }),
         ...(snap.templatedValues && { templatedValues: snap.templatedValues }),
         createdBy: req.user!.username,
@@ -137,7 +138,7 @@ export const updateDoctorNoteByPRNAndDate = async (req: Request, res: Response) 
       result = await prisma.doctorNote.update({
         where: { id: existing.id },
         data: {
-          ...payload,
+          ...pickUpdatable('DoctorNote', payload),
           prn: Number(prn), // Ensure PRN is stored as a number
           date, // Ensure date is stored correctly
           ...(snap.noteTemplateId && { noteTemplateId: snap.noteTemplateId }),
@@ -151,7 +152,7 @@ export const updateDoctorNoteByPRNAndDate = async (req: Request, res: Response) 
         data: {
           prn: Number(prn),
           date,
-          ...payload,
+          ...pickUpdatable('DoctorNote', payload),
           ...(snap.noteTemplateId && { noteTemplateId: snap.noteTemplateId }),
           ...(snap.templatedValues && { templatedValues: snap.templatedValues }),
           createdBy: req.user!.username,

@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
+import { sessionUserOk } from './middleware';
 
 /**
  * Best-effort authentication for routes that must stay public.
@@ -26,11 +27,16 @@ export const optionalAuth = (req: Request, _res: Response, next: NextFunction): 
   }
 
   jwt.verify(token, process.env.JWT_SECRET as string, { algorithms: ['HS256'] }, (err: any, user: any) => {
-    // An invalid/expired token is treated exactly like no token at all —
-    // the request proceeds anonymously instead of failing.
-    if (!err && user && !user.purpose) {
-      req.user = user;
+    // An invalid/expired token — or one whose account is deactivated / had its
+    // password changed since — is treated exactly like no token at all: the
+    // request proceeds anonymously instead of failing.
+    if (err || !user || user.purpose) {
+      next();
+      return;
     }
-    next();
+    sessionUserOk(user)
+      .then((ok) => { if (ok) req.user = user; })
+      .catch(() => { /* anonymous */ })
+      .finally(() => next());
   });
 };

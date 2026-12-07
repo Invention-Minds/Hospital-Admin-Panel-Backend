@@ -1,5 +1,6 @@
 import express from 'express';
 import { authenticateToken } from '../../middleware/middleware';
+import { verifyWebhookSecret } from '../../middleware/webhook-secret';
 import {
   paymentWebhook,
   markPaid,
@@ -15,11 +16,10 @@ router.get('/', authenticateToken, getRevenueReport);
 // Manual cash-counter mark-paid.
 router.post('/payment/mark-paid', authenticateToken, markPaid);
 
-// HMIS payment webhook. NOTE: in production this should authenticate using
-// a shared secret / IP allowlist rather than the user JWT. Auth strategy
-// for HMIS webhooks is a separate piece of work — for now keep it open and
-// flag in the audit log as source='hmis-webhook'.
-router.post('/payment/webhook', paymentWebhook);
+// HMIS payment webhook — same shared secret as the other HMIS webhooks
+// (X-Webhook-Secret header, HMIS_WEBHOOK_SECRET env). It was open, letting
+// anyone mark any appointment as paid.
+router.post('/payment/webhook', verifyWebhookSecret('HMIS_WEBHOOK_SECRET'), paymentWebhook);
 
 // Manual recompute (also called by the nightly cron — see revenue.cron.ts).
 router.post('/recompute', authenticateToken, recomputeRollup);

@@ -37,13 +37,9 @@ if (securityConfig.enabled) {
   }
 }
 
-const extractIp = (req: Request): string | null => {
-  const xff = req.headers['x-forwarded-for'];
-  if (typeof xff === 'string' && xff.length > 0) {
-    return xff.split(',')[0].trim();
-  }
-  return req.socket?.remoteAddress ?? null;
-};
+// req.ip (trust proxy = 1), not the client-controlled first X-Forwarded-For
+// entry — spoofed IPs corrupted the log and could get innocent IPs auto-blocked.
+const extractIp = (req: Request): string | null => req.ip || req.socket?.remoteAddress || null;
 
 const dailyLogFile = (now: Date): string => {
   const ymd = now.toISOString().slice(0, 10); // YYYY-MM-DD (UTC)

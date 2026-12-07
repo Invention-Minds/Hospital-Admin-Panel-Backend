@@ -977,6 +977,9 @@ model Tablet {
   duration       String
   instructions   String
   quantity       Int
+  // What `quantity` counts: 'ml' (syrup / liquid / gel), 'g', or 'nos' (tablets).
+  // Null on rows saved before this column existed = count.
+  quantityUnit   String?      @db.VarChar(10)
   prescriptionId String
   route          String?      @default("oral")
   createdAt      DateTime     @default(now())

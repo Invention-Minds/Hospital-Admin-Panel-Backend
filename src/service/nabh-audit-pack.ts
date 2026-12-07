@@ -1,6 +1,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import prisma from './prisma-client';
+import { randomToken } from './upload-safety';
 
 /**
  * Phase 10 — NABH audit pack builder.
@@ -321,7 +322,9 @@ export async function buildAuditPack(input: AuditPackInput): Promise<AuditPackRe
   // ─── Flush to disk ──────────────────────────────────────────────────
   await ensureDir(STORAGE_DIR);
   const ts = new Date().toISOString().replace(/[:.]/g, '-');
-  const fileName = `nabh-audit-${scope}-${ts}.json`;
+  // Random suffix — the pack (signatures, audit logs, consents) is downloaded
+  // from the public /files folder, so a timestamp alone would be guessable.
+  const fileName = `nabh-audit-${scope}-${ts}-${randomToken()}.json`;
   const filePath = path.join(STORAGE_DIR, fileName);
   const json = JSON.stringify(bundle, null, 2);
   await fs.writeFile(filePath, json, 'utf8');

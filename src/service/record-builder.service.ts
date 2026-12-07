@@ -1,6 +1,7 @@
 import path from 'path';
 import prisma from './prisma-client';
 import { PRIVATE_DIR, savePrivateFile } from './record-access.service';
+import { resolveStoredFilePath } from './local-file-store';
 import { renderReportPdf, renderOpdNotePdf, renderPrescriptionPdf, type TemplateFieldDef } from './record-pdf.service';
 import { generateDischargePDF } from '../api/ipd/discharge-pdf-generator';
 
@@ -99,7 +100,7 @@ async function loadVisitExtras(prn: number, date: string) {
     }),
     prisma.prescription.findMany({
       where: { prn: String(prn), prescribedDate: date },
-      select: { tablets: { select: { brandName: true, genericName: true, frequency: true, duration: true, instructions: true } } },
+      select: { tablets: { select: { brandName: true, genericName: true, frequency: true, duration: true, instructions: true, quantity: true, quantityUnit: true } } },
     }),
   ]);
   const apptVitals = appt
@@ -115,7 +116,19 @@ async function loadVisitExtras(prn: number, date: string) {
     investigations: orders.flatMap((o) => [...o.labTests, ...o.radiologyTests].map((t) => t.description)),
     medicines: rx.flatMap((p) => p.tablets).map((t) => ({
       name: t.brandName || t.genericName, frequency: t.frequency, duration: t.duration, instructions: t.instructions,
+      quantity: t.quantity, quantityUnit: t.quantityUnit,
     })),
+  };
+}
+
+/** Signature image path (local stored files only) + KMC no. for the doctor block. */
+async function doctorSignature(doctorId: number | null | undefined, noteKmc?: string | null) {
+  const d = doctorId
+    ? await prisma.doctor.findUnique({ where: { id: doctorId }, select: { signUrl: true, kmcNumber: true } })
+    : null;
+  return {
+    doctorKmc: nonBlank(noteKmc) ?? nonBlank(d?.kmcNumber) ?? null,
+    doctorSignPath: resolveStoredFilePath(d?.signUrl),
   };
 }
 
@@ -135,6 +148,7 @@ async function renderDoctorNotePdf(noteId: number, prn: number, patientName: str
     template: parseTemplate(n.noteTemplateId, n.templatedValues),
     investigations: extras.investigations,
     medicines: extras.medicines,
+    ...(await doctorSignature(n.doctorId)),
   });
   return { buffer, date: n.date };
 }
@@ -161,7 +175,7 @@ export async function renderVisitSummaryForAppointment(appointmentId: number): P
 }> {
   const appt = await prisma.appointment.findUnique({
     where: { id: appointmentId },
-    select: { id: true, prnNumber: true, patientName: true, phoneNumber: true, date: true, doctorName: true, department: true, age: true, gender: true },
+    select: { id: true, prnNumber: true, patientName: true, phoneNumber: true, date: true, doctorName: true, doctorId: true, department: true, age: true, gender: true },
   });
   if (!appt) throw new VisitSummaryError(404, 'Appointment not found');
   if (!appt.prnNumber) throw new VisitSummaryError(400, 'This appointment has no PRN — capture it before sending the visit summary');
@@ -195,6 +209,7 @@ export async function renderVisitSummaryForAppointment(appointmentId: number): P
       ],
       investigations: extras.investigations,
       medicines: extras.medicines,
+      ...(await doctorSignature(appt.doctorId, a.kmcNo)),
     });
     return { buffer, fileName, appointment, doctorName };
   }

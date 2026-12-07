@@ -7,7 +7,7 @@ import {
   getAlertAcknowledgments,
   acknowledgeAlertById,
 } from './critical-value-sse';
-import { authenticateToken } from '../../middleware/middleware';
+import { authenticateToken, sessionUserOk } from '../../middleware/middleware';
 import jwt from 'jsonwebtoken';
 
 const router = express.Router();
@@ -19,7 +19,7 @@ const router = express.Router();
  * `?token=` query param and verified here. Identity comes from the token, not
  * a client-supplied `userId` (which previously let anyone subscribe).
  */
-router.get('/stream', (req: Request, res: Response) => {
+router.get('/stream', async (req: Request, res: Response) => {
   const token = (req.query.token as string) || '';
   if (!token) {
     res.status(401).json({ error: 'token query param required' });
@@ -29,8 +29,10 @@ router.get('/stream', (req: Request, res: Response) => {
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET as string, {
       algorithms: ['HS256'],
-    }) as { id?: number; username?: string; purpose?: string };
+    }) as { id?: number; username?: string; purpose?: string; iat?: number };
     if (decoded.purpose) throw new Error('purpose-scoped token');
+    // Same account check as authenticateToken (active, not pre-password-change).
+    if (!(await sessionUserOk(decoded))) throw new Error('session no longer valid');
     userId = decoded.username || (decoded.id != null ? String(decoded.id) : 'unknown');
   } catch {
     res.status(403).json({ error: 'invalid token' });

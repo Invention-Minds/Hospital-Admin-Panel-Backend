@@ -7,6 +7,7 @@ import formidable from "formidable";
 import fs from "fs";
 import path from "path";
 import { saveFileToStorage } from '../../service/local-file-store';
+import { allowedType, randomToken, EXT_FOR_TYPE } from '../../service/upload-safety';
 import {
   recordDoctorChange, countLiveAppointments, dayRangeLabel, doctorName as lookupDoctorName,
   istDay, currentTimetable, timetableOf, timetableChange, FieldChange,
@@ -120,6 +121,8 @@ export const createDoctor = async (req: Request, res: Response): Promise<void> =
         departmentId: foundDepartment.id,
         departmentName: foundDepartment.name,
         doctorType,
+        // KMC registration no. — printed on prescriptions and visit summaries.
+        kmcNumber: typeof req.body.kmcNumber === 'string' ? req.body.kmcNumber.trim() || null : undefined,
         createdBy: createdBy, // User ID of the person creating the doctor
         availability: {
           create: availability
@@ -846,6 +849,8 @@ export const updateDoctor = async (req: Request, res: Response) => {
         doctorType,
         userId,
         roomNo,
+        // Only touched when the form sends it, so older callers can't blank it.
+        kmcNumber: typeof req.body.kmcNumber === 'string' ? req.body.kmcNumber.trim() || null : undefined,
         createdBy: createdBy, // User ID of the person creating the doctor
         updatedBy: updatedBy, // User ID of the person updating the doctor
 
@@ -1856,10 +1861,15 @@ export const uploadDoctorSignature = async (req: Request, res: Response) => {
     if (!fs.existsSync(tmpDir)) {
       fs.mkdirSync(tmpDir, { recursive: true });
     }
+    if (!/^\d+$/.test(String(doctorId))) {
+       res.status(400).json({ error: "Invalid doctor ID" });
+       return;
+    }
     const form = formidable({
       uploadDir:tmpDir, // temp folder
-      keepExtensions: true,
+      keepExtensions: false,
       multiples: false, // only one image
+      maxFileSize: 2 * 1024 * 1024,
     });
 
     form.parse(req, async (err, fields, files) => {
@@ -1876,8 +1886,16 @@ export const uploadDoctorSignature = async (req: Request, res: Response) => {
       }
 
       const tempFilePath = file.filepath;
-      const ext = path.extname(file.originalFilename || ".png");
-      const fileName = sanitizeFileName(`doctor_${doctorId}_${Date.now()}${ext}`);
+      // Type from the file's bytes, never the client's filename — /files is
+      // public, so an .html/.js upload would be served from our domain.
+      // PNG/JPEG only: pdfkit embeds the signature in prescriptions/summaries.
+      const type = allowedType(fs.readFileSync(tempFilePath), ['image/png', 'image/jpeg']);
+      if (!type) {
+        fs.promises.unlink(tempFilePath).catch(() => {});
+        res.status(400).json({ error: "Signature must be a PNG or JPEG image" });
+        return;
+      }
+      const fileName = sanitizeFileName(`doctor_${doctorId}_${randomToken()}${EXT_FOR_TYPE[type]}`);
 
       // --- DEPRECATED FTP upload (kept for reference) ---
       // const remoteFilePath = `/public_html/docminds/doctor_signs/${fileName}`;

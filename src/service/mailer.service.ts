@@ -16,6 +16,17 @@ const transporter = nodemailer.createTransport({
   },
 });
 
+/** Plain security notice (e.g. "your account email was changed"). Never throws. */
+export async function sendSecurityNotice(to: string, subject: string, text: string): Promise<boolean> {
+  try {
+    await transporter.sendMail({ from: process.env.SMTP_USER, to, subject, text });
+    return true;
+  } catch (err) {
+    console.error('[mailer] failed to send security notice:', err);
+    return false;
+  }
+}
+
 /** Sends a one-time code by email. Returns true on success; never throws. */
 export async function sendOtpEmail(to: string, otp: string, purposeLabel: string, ttlMinutes: number): Promise<boolean> {
   const subject = `DocMinds verification code: ${otp}`;

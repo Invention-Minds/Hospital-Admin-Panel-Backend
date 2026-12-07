@@ -3,13 +3,15 @@ import prisma from "../../service/prisma-client";
 import { createHmisAuditLog } from "../hmis-sync/hmis-audit";
 import { pushMlcCase, pushMlcUpdate } from "../hmis-sync/hmis-client";
 import { syncWithHmis } from "../hmis-sync/hmis-sync-wrapper";
-import bucket from "../../config/googeCloudStorage";
 import PDFDocument from "pdfkit";
 import { getClinicalActor, stripAuditFields } from "../../middleware/audit-guard";
 import {
   applyJmrhLetterhead,
   drawJmrhFooter,
 } from "../_shared/pdf-letterhead";
+import { allowedType, DOCUMENT_TYPES } from "../../service/upload-safety";
+import { saveUploadToServer } from "../../service/local-file-store";
+import { pickUpdatable } from '../../service/safe-update';
 
 /**
  * Typed payloads sent to HMIS for MLC lifecycle events.
@@ -251,14 +253,20 @@ const uploadBufferToGCS = (
   folder: string
 ): Promise<string> => {
   return new Promise((resolve, reject) => {
-    const filename = `${folder}/${Date.now()}-${file.originalname}`;
-    const blob = bucket.file(filename);
-    const blobStream = blob.createWriteStream({ resumable: false });
-    blobStream.on("error", reject);
-    blobStream.on("finish", () => {
-      resolve(`https://storage.googleapis.com/${bucket.name}/${blob.name}`);
-    });
-    blobStream.end(file.buffer);
+    // Type from the bytes (route already enforces DOCUMENT_TYPES); random,
+    // server-chosen name so objects are unguessable and never overwritten.
+    const type = allowedType(file.buffer, DOCUMENT_TYPES);
+    if (!type) {
+      reject(new Error("Unsupported file type"));
+      return;
+    }
+    // Stored on this (JMRH) server under PDF_STORAGE_DIR/<folder>/, like
+    // estimation PDFs — no longer in the shared GCS bucket.
+    try {
+      resolve(saveUploadToServer(file.buffer, folder, file.originalname, type).url);
+    } catch (e) {
+      reject(e);
+    }
   });
 };
 
@@ -820,10 +828,8 @@ export const updateMlcCase = async (
     if (actorId === null) return;
 
     const { id } = req.params;
-    const body = stripAuditFields({ ...req.body });
-    delete body.id;
-    delete body.mlcNo;
-    delete body.emergencyId;
+    // Own columns only (no relation writes); id/mlcNo/emergencyId/audit are server-owned.
+    const body: Record<string, any> = pickUpdatable('MlcCase', req.body, ['mlcNo', 'emergencyId']);
 
     if (body.fir_Date) body.fir_Date = new Date(body.fir_Date as string | Date);
     // NABH MRD.2 — coerce additive date-string fields to Date.

@@ -39,11 +39,11 @@ router.post('/my-queue/:appointmentId/send-notes', authenticateToken, requireDoc
 router.post('/my-queue/:appointmentId/prescription', authenticateToken, requireDoctor, requireClinicalActor, signMyPrescription);
 
 router.post('/', authenticateToken, requireClinicalActor, createOpdAssessment);
-router.get('/:id', getOpdAssessmentById);
+router.get('/:id', authenticateToken, getOpdAssessmentById);
 router.put('/:id', authenticateToken, requireClinicalActor, updateOpdAssessment);
-router.delete('/:id', deleteOpdAssessment);
-router.get('/by-appointment/:appointmentId', getOpdAssessmentById);
-router.post('/admit-to-ipd', admitToIpd);
+router.delete('/:id', authenticateToken, requireClinicalActor, deleteOpdAssessment);
+router.get('/by-appointment/:appointmentId', authenticateToken, getOpdAssessmentById);
+router.post('/admit-to-ipd', authenticateToken, requireClinicalActor, admitToIpd);
 router.post('/refer-for-admission', authenticateToken, requireClinicalActor, referForAdmission);
 
 export default router;

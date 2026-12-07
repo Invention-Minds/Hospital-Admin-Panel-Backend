@@ -16,6 +16,9 @@ import https from 'https';
 import fs from 'fs';
 import FormData from 'form-data';
 
+// axios ≥1.8 types header values as string | string[] | number | boolean | null.
+const headerString = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+
 const BASE = (process.env.GOBUZZ_API_URL ?? 'https://api.app.gobuzzmarketing.com').replace(/\/$/, '');
 
 // api.app.gobuzzmarketing.com is a white-label alias to Pinbot servers whose
@@ -192,7 +195,7 @@ export async function downloadMedia(
         httpsAgent: gobuzzAgent,
         responseType: 'arraybuffer',
       });
-      return { buffer: Buffer.from(direct.data), mime: mime ?? direct.headers['content-type'] };
+      return { buffer: Buffer.from(direct.data), mime: mime ?? headerString(direct.headers['content-type']) };
     }
 
     const bin = await axios.get(url, {
@@ -200,7 +203,7 @@ export async function downloadMedia(
       httpsAgent: gobuzzAgent,
       responseType: 'arraybuffer',
     });
-    return { buffer: Buffer.from(bin.data), mime: mime ?? bin.headers['content-type'] };
+    return { buffer: Buffer.from(bin.data), mime: mime ?? headerString(bin.headers['content-type']) };
   } catch (e: any) {
     console.error('[gobuzz] media download failed:', e.response?.status, e.response?.data || e.message);
     return null;

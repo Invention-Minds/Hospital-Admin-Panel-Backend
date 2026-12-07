@@ -673,7 +673,7 @@ const sendWhatsappTemplate = async (
         {
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': 'Bearer O6q5lsQag02tDXTp95DQhg'
+            'Authorization': `Bearer ${process.env.WACTO_API_TOKEN ?? ''}`
           }
         }
       );
@@ -720,7 +720,7 @@ const sendPatientWhatsappTemplate = async (
       {
         headers: {
           "Content-Type": "application/json",
-          "Authorization": "Bearer O6q5lsQag02tDXTp95DQhg"
+          "Authorization": `Bearer ${process.env.WACTO_API_TOKEN ?? ''}`
         }
       }
     );

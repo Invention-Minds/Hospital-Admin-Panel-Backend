@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import * as puppeteer from 'puppeteer';
 import axios from 'axios';
 import { saveFileToStorage } from '../../service/local-file-store';
+import { randomToken } from '../../service/upload-safety';
 import { getRecipientPhones } from '../../service/notification-recipients';
 import { sendGoBuzzMessage, formatGoBuzzNumber } from '../whatsapp/whatsapp.controller';
 
@@ -23,6 +24,13 @@ import path from 'path';
 
 class ScreenshotController {
     static async captureDashboard(): Promise<void> {
+        // Service-account login for the headless browser — env only (was hard-coded).
+        const shotUser = process.env.SCREENSHOT_USERNAME;
+        const shotPass = process.env.SCREENSHOT_PASSWORD;
+        if (!shotUser || !shotPass) {
+            console.warn('[screenshot] SCREENSHOT_USERNAME / SCREENSHOT_PASSWORD not set — skipping capture');
+            return;
+        }
         try {
             const browser = await puppeteer.launch({ headless: true });
             const page = await browser.newPage();
@@ -33,8 +41,8 @@ class ScreenshotController {
 
             // Perform login
             
-            await page.type('input[name="username"]', 'DocMinds01');
-            await page.type('input[name="password"]', 'docminds@0911');
+            await page.type('input[name="username"]', shotUser);
+            await page.type('input[name="password"]', shotPass);
             await Promise.all([
                 page.click('form button[type="submit"]'),
                 page.waitForNavigation({ waitUntil: 'networkidle2' }) // Wait for dashboard to load
@@ -55,7 +63,8 @@ class ScreenshotController {
             }
 
             const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-            const screenshotFileName = `dashboard-${timestamp}.png`;
+            // Random suffix — /files is public; a timestamp alone is guessable.
+            const screenshotFileName = `dashboard-${timestamp}-${randomToken()}.png`;
             const screenshotPath = path.resolve(screenshotDir, screenshotFileName); // Normalize path
 
             console.log("🛠️ Screenshot Path (Local):", screenshotPath);

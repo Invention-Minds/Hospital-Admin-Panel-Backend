@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express';
 import crypto from 'crypto';
-import bucket from '../../config/googeCloudStorage';
+import { saveBufferToStorage, fileUrl } from '../../service/local-file-store';
 import { auditLog } from '../../service/app-audit';
 import prisma from '../../service/prisma-client';
 import {
@@ -376,15 +376,14 @@ export function photoType(file: { mimetype: string; buffer: Buffer }): string | 
 
 const extOf = (type: string) => (type === 'image/png' ? 'png' : type === 'image/webp' ? 'webp' : type.startsWith('image/hei') ? 'heic' : 'jpg');
 
-async function putPhoto(objectName: string, type: string, buffer: Buffer): Promise<string> {
-  const blob = bucket.file(objectName);
-  await new Promise<void>((resolve, reject) => {
-    const stream = blob.createWriteStream({ resumable: false, contentType: type });
-    stream.on('error', reject);
-    stream.on('finish', () => resolve());
-    stream.end(buffer);
-  });
-  return `https://storage.googleapis.com/${bucket.name}/${objectName}`;
+/**
+ * Store a (type-checked) photo on this (JMRH) server under PDF_STORAGE_DIR —
+ * was the shared GCS bucket. Returns a full link: the mobile app shows it.
+ */
+async function putPhoto(objectName: string, _type: string, buffer: Buffer, req?: Request): Promise<string> {
+  const slash = objectName.lastIndexOf('/');
+  const stored = saveBufferToStorage(buffer, objectName.slice(0, slash), objectName.slice(slash + 1));
+  return fileUrl(stored.relativeUrl, req);
 }
 
 const REPORTER_PHOTO_WINDOW_MS = 30 * 60 * 1000;
@@ -434,7 +433,7 @@ export const uploadIncidentPhoto = async (req: Request, res: Response): Promise<
       res.status(400).json({ error: 'Upload a photo (JPEG, PNG, HEIC or WebP)' });
       return;
     }
-    const url = await putPhoto(`incidents/${new Date().toISOString().slice(0, 10)}/${inc.code}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${extOf(type)}`, type, file.buffer);
+    const url = await putPhoto(`incidents/${new Date().toISOString().slice(0, 10)}/${inc.code}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${extOf(type)}`, type, file.buffer, req);
     const link: EvidenceLink = {
       label: String(req.body?.label ?? '').trim() || 'Photo',
       url,
@@ -501,7 +500,7 @@ export const uploadAuditPhoto = async (req: Request, res: Response): Promise<voi
       res.status(400).json({ error: 'Upload a photo (JPEG, PNG, HEIC or WebP)' });
       return;
     }
-    const url = await putPhoto(`audits/${new Date().toISOString().slice(0, 10)}/${run.code}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${extOf(type)}`, type, file.buffer);
+    const url = await putPhoto(`audits/${new Date().toISOString().slice(0, 10)}/${run.code}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${extOf(type)}`, type, file.buffer, req);
     await auditLog(req, { module: 'quality-audit', action: 'PHOTO', entityType: 'AuditRun', entityId: run.id, payload: { code: run.code, url, via: 'mobile' } });
     res.status(201).json({ data: { url } });
   } catch (error) {

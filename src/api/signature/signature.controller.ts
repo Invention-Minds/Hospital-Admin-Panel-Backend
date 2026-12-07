@@ -1,8 +1,9 @@
 import type { Request, Response } from 'express';
 import crypto from 'crypto';
 import prisma from '../../service/prisma-client';
-import bucket from '../../config/googeCloudStorage';
 import { auditLog } from '../../service/app-audit';
+import { allowedType } from '../../service/upload-safety';
+import { saveUploadToServer } from '../../service/local-file-store';
 
 /**
  * Phase 0 — Reusable signature capture endpoint.
@@ -76,17 +77,15 @@ export const createSignature = async (req: Request, res: Response): Promise<void
     let hash: string | null = null;
 
     if (file) {
-      // Multipart upload path — push to GCS like other uploads do.
-      const objectName = `signatures/${Date.now()}-${crypto.randomBytes(6).toString('hex')}-${file.originalname}`;
-      const blob = bucket.file(objectName);
-      const stream = blob.createWriteStream({ resumable: false, contentType: file.mimetype });
-      await new Promise<void>((resolve, reject) => {
-        stream.on('error', reject);
-        stream.on('finish', () => resolve());
-        stream.end(file.buffer);
-      });
-      blobUrl = `https://storage.googleapis.com/${bucket.name}/${objectName}`;
-      mimeType = file.mimetype || 'image/png';
+      // Multipart upload path — stored on this server (PDF_STORAGE_DIR/signatures).
+      // Type from the bytes, not the client's label; PNG/JPEG only.
+      const sigType = allowedType(file.buffer, ['image/png', 'image/jpeg']);
+      if (!sigType) {
+        res.status(400).json({ error: 'Signature must be a PNG or JPEG image' });
+        return;
+      }
+      blobUrl = saveUploadToServer(file.buffer, 'signatures', file.originalname, sigType, req).url;
+      mimeType = sigType;
       hash = sha256(file.buffer);
     } else if (body.dataUrl && isValidDataUrl(body.dataUrl)) {
       // Inline data URL — stored directly in the row. Fine for small signatures.

@@ -17,8 +17,12 @@ import {
 } from './investigation-result.controller';
 import { handleWebhook } from './investigation-result.webhook';
 import { ackMyResult, getMyReportOrder, getMyReports } from './doctor-reports-mobile.controller';
+import { requireFileTypes, SniffedType } from '../../service/upload-safety';
 
 const router = express.Router();
+
+// Report uploads: same set the upload page accepts (PDF, JPEG, PNG), by bytes.
+const REPORT_TYPES: SniffedType[] = ['application/pdf', 'image/jpeg', 'image/png'];
 
 // Phase 9.11 Phase B — Third-party webhook ingest. Auth is via the
 // X-Webhook-Token header (per-provider shared secret in env), NOT via
@@ -55,8 +59,8 @@ router.get('/order/:orderId', authenticateToken, listByOrder);
 router.get('/:id', authenticateToken, getResult);
 
 // Mutations
-router.post('/', authenticateToken, requireClinicalActor, upload.single('file'), uploadResult);
-router.patch('/:id', authenticateToken, requireClinicalActor, upload.single('file'), updateResult);
+router.post('/', authenticateToken, requireClinicalActor, upload.single('file'), requireFileTypes(REPORT_TYPES), uploadResult);
+router.patch('/:id', authenticateToken, requireClinicalActor, upload.single('file'), requireFileTypes(REPORT_TYPES), updateResult);
 router.post('/:id/ack', authenticateToken, requireClinicalActor, acknowledgeResult);
 router.delete('/:id', authenticateToken, requireClinicalActor, deleteResult);
 

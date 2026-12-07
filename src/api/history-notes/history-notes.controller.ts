@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import prisma from '../../service/prisma-client';
 import { getClinicalActor, stripAuditFields } from '../../middleware/audit-guard';
+import { pickUpdatable } from '../../service/safe-update';
 
 
 // Create history note
@@ -11,7 +12,7 @@ export const createDoctorNote = async (req: Request, res: Response) => {
 
     const note = await prisma.historyNotes.create({
       data: {
-        ...stripAuditFields({ ...req.body }),
+        ...pickUpdatable<{ prn: number; date: string }>('HistoryNotes', req.body),
         createdBy: req.user!.username,
         updatedBy: req.user!.username,
       },
@@ -90,7 +91,7 @@ export const updateDoctorNoteByPRNAndDate = async (req: Request, res: Response) 
       result = await prisma.historyNotes.update({
         where: { id: existing.id },
         data: {
-          ...payload,
+          ...pickUpdatable('HistoryNotes', payload),
           prn: Number(prn), // Ensure PRN is stored as a number
           date, // Ensure date is stored correctly
           updatedBy: req.user!.username,
@@ -102,7 +103,7 @@ export const updateDoctorNoteByPRNAndDate = async (req: Request, res: Response) 
         data: {
           prn: Number(prn),
           date,
-          ...payload,
+          ...pickUpdatable('HistoryNotes', payload),
           createdBy: req.user!.username,
           updatedBy: req.user!.username,
         }

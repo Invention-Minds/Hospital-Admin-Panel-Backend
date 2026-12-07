@@ -89,13 +89,13 @@ import { requireDownloadGrant } from '../../middleware/require-download-grant';
 
 const router = express.Router();
 
-// Specific paths FIRST (read-only; unauthenticated by prior convention).
-router.get('/stats', getIpdStats);
-router.get('/bed-census', getBedCensus);
-router.get('/wards', getAllWards);
-router.get('/ward/:wardId', getWardDetails);
-router.get('/beds/available', getAvailableBeds);
-router.put('/bed/:bedId/status', updateBedStatus);
+// Specific paths FIRST.
+router.get('/stats', authenticateToken, getIpdStats);
+router.get('/bed-census', authenticateToken, getBedCensus);
+router.get('/wards', authenticateToken, getAllWards);
+router.get('/ward/:wardId', authenticateToken, getWardDetails);
+router.get('/beds/available', authenticateToken, getAvailableBeds);
+router.put('/bed/:bedId/status', authenticateToken, updateBedStatus);
 
 // IPD Admission routes — clinical writes guarded for NABH MRD.1 (Sprint 4a Phase 1b)
 router.post('/admission', authenticateToken, requireClinicalActor, createIpdAdmission);
@@ -107,12 +107,12 @@ router.get('/my-patients', authenticateToken, requireDoctor, getMyPatients);
 router.get('/my-patients/:admissionId/round', authenticateToken, requireDoctor, getRoundDetail);
 router.post('/my-patients/:admissionId/seen', authenticateToken, requireDoctor, requireClinicalActor, markSeenOnRound);
 router.post('/my-patients/:admissionId/progress-note', authenticateToken, requireDoctor, requireClinicalActor, addRoundProgressNote);
-router.get('/admission/:id', getIpdAdmission);
+router.get('/admission/:id', authenticateToken, getIpdAdmission);
 router.put('/admission/:id', authenticateToken, requireClinicalActor, updateIpdAdmission);
 
 // IPD Progress Notes routes
 router.post('/admission/:admissionId/progress-note', authenticateToken, requireClinicalActor, addProgressNote);
-router.get('/admission/:admissionId/progress-notes', getProgressNotes);
+router.get('/admission/:admissionId/progress-notes', authenticateToken, getProgressNotes);
 
 // IPD Initial Assessment on Admission (Phase 1 — NABH AAC.4)
 router.get('/admission/:admissionId/initial-assessment', authenticateToken, getInitialAssessment);
@@ -164,7 +164,7 @@ router.delete('/admission/:admissionId/diagnosis-codes/:id', authenticateToken, 
 
 // IPD Discharge routes
 router.post('/admission/:admissionId/discharge', authenticateToken, requireClinicalActor, createDischarge);
-router.get('/admission/:admissionId/discharge', getDischarge);
+router.get('/admission/:admissionId/discharge', authenticateToken, getDischarge);
 // Phase 9.17 — assembled full discharge summary (paper layout, read-only gather)
 router.get('/admission/:admissionId/discharge-context', authenticateToken, getDischargeContext);
 router.get('/admission/:admissionId/discharge-pdf', authenticateToken, requireDownloadGrant, downloadDischargePDF);

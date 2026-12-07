@@ -8,7 +8,7 @@ import {
   LoginStep, PASSWORD_MAX_AGE_DAYS, SecurityError, getMfaSetup, maskEmail, nextLoginStep, normalizeEmail,
   passwordPolicyError, readChallenge, sendEmailOtp, signChallenge, verifyEmailOtp, verifyMfaCode,
 } from '../../service/account-security.service';
-import loginRepository from './login.repository';
+import loginRepository, { revokeAllMobileRefreshTokens } from './login.repository';
 import { deleteUserById } from './login.resolver';
 import { PrismaClient } from '@prisma/client';
 import moment from 'moment-timezone';
@@ -53,6 +53,10 @@ export const userLogin = async (req: Request, res: Response) => {
     let user;
     let therapists;
 
+    if (phoneNumber !== undefined && typeof phoneNumber !== 'string') {
+      res.status(401).json({ error: 'Invalid username or password' });
+      return;
+    }
     if (phoneNumber) {
       const doctor = await prisma.doctor.findFirst({
         where: { phone_number: phoneNumber },  // Check if phone number exists
@@ -73,6 +77,10 @@ export const userLogin = async (req: Request, res: Response) => {
         console.log("therapist found", therapist);
         user = await loginDoctor(password, therapist.userId); // reuse loginDoctor
         therapists = therapist;
+      } else {
+        // Unknown number: still run a password check so the response time
+        // doesn't reveal which numbers are registered.
+        user = await loginDoctor(password, -1);
       }
 
     }
@@ -350,14 +358,39 @@ export const mobileRefresh = async (req: Request, res: Response) => {
       return;
     }
 
+    if (typeof refreshToken !== 'string') {
+      res.status(400).json({ error: 'Refresh token is required' });
+      return;
+    }
+
     const user = await validateMobileRefreshToken(refreshToken);
     if (!user) {
+      res.status(401).json({ error: 'Invalid or expired refresh token' });
+      return;
+    }
+    // A deactivated account must not keep minting access tokens for the
+    // remaining life of its refresh token.
+    if (user.isActive === false) {
+      await revokeAllMobileRefreshTokens(user.id);
       res.status(401).json({ error: 'Invalid or expired refresh token' });
       return;
     }
 
     const accessToken = generateToken(user);
     res.status(200).json({ accessToken });
+  } catch (error) {
+    res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+// Signs this phone out: its refresh token stops working immediately.
+export const mobileLogout = async (req: Request, res: Response) => {
+  try {
+    const { refreshToken } = req.body ?? {};
+    if (typeof refreshToken === 'string' && refreshToken) {
+      await loginRepository.revokeMobileRefreshToken(refreshToken);
+    }
+    res.status(204).end();
   } catch (error) {
     res.status(500).json({ error: 'Internal server error' });
   }
@@ -398,6 +431,9 @@ export const toggleUserActive = async (req: Request, res: Response): Promise<voi
       where: { id: userId },
       data: { isActive: !user.isActive },
     });
+    // Deactivation ends phone sessions now (web/access tokens are refused by
+    // authenticateToken's isActive check on the next request).
+    if (!updated.isActive) await revokeAllMobileRefreshTokens(userId);
     res.status(200).json({ id: updated.id, isActive: updated.isActive });
   } catch (error) {
     res.status(500).json({ error: 'Internal server error' });
@@ -447,7 +483,11 @@ export const setUserDepartment = async (req: Request, res: Response): Promise<vo
 
 export const userRegister = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { username, password, isReceptionist, employeeId, role, subAdminType, adminType, createdBy } = req.body;
+    const { username, password, isReceptionist, employeeId, role, subAdminType, adminType } = req.body;
+    // Attribution from the token, not the body.
+    const createdBy = req.user?.username ?? 'system';
+    const pwPolicy = passwordPolicyError(password);
+    if (pwPolicy) { res.status(400).json({ error: pwPolicy }); return; }
     // const { username, password, isReceptionist, role } = req.body;
     // const { username, password } = req.body;
     // const role = extractRoleFromUsername(username); 
@@ -481,7 +521,8 @@ export const userRegister = async (req: Request, res: Response): Promise<void> =
 
     let newUser = await createUser(username, password, role, isReceptionist, employeeId, subAdminType, adminType,createdBy);
     newUser = await prisma.user.update({ where: { id: newUser.id }, data: { email, ...(department && { department }) } });
-    res.status(201).json(newUser);
+    // Never send the password hash / authenticator secret back.
+    res.status(201).json(publicUser(newUser));
   } catch (error) {
     console.error('Error during user registration:', error);
     res.status(500).json({ error: 'Internal server error' });
@@ -538,12 +579,21 @@ export const userResetPassword = async (req: Request, res: Response) => {
     const caller = await callerOf(req);
     if (!caller) { res.status(401).json({ error: 'Unauthorized' }); return; }
     const { employeeId, newPassword } = req.body ?? {};
-    if (typeof employeeId !== 'string' || !employeeId.trim() || typeof newPassword !== 'string' || newPassword.length < 6) {
-      res.status(400).json({ error: 'employeeId and a new password of at least 6 characters are required' });
+    if (typeof employeeId !== 'string' || !employeeId.trim()) {
+      res.status(400).json({ error: 'employeeId is required' });
       return;
     }
+    // Same policy as everywhere else (was 6 characters, no letter/number rule).
+    const policy = passwordPolicyError(newPassword);
+    if (policy) { res.status(400).json({ error: policy }); return; }
     const target = await loginRepository.findUserByEmployeeId(employeeId);
     if (!target) { res.status(404).json({ error: 'User not found' }); return; }
+    // Your own password is changed with the current one (change-password /
+    // account), never reset here — else a stolen session could lock the owner out.
+    if (target.id === caller.id) {
+      res.status(403).json({ error: 'Use Change password (it asks for your current password).' });
+      return;
+    }
     // Was enforced only in the browser — any signed-in user could reset anyone's password.
     if (!mayManage(caller, target)) {
       await auditLog(req, { module: 'auth', action: 'PASSWORD_RESET_DENIED', entityType: 'User', entityId: target.id, payload: {} });
@@ -552,6 +602,8 @@ export const userResetPassword = async (req: Request, res: Response) => {
     }
     // updatedBy comes from the token, not the request body.
     await resetPassword(employeeId, newPassword, caller.username);
+    // A reset password must also end the phone sessions opened with the old one.
+    await revokeAllMobileRefreshTokens(target.id);
     await auditLog(req, { module: 'auth', action: 'PASSWORD_RESET', entityType: 'User', entityId: target.id, payload: { self: caller.id === target.id } });
     res.status(200).json({ message: 'Password reset successful' });
   } catch (error) {
@@ -564,15 +616,25 @@ export const userChangePassword = async (req: Request, res: Response) => {
     const caller = await callerOf(req);
     if (!caller) { res.status(401).json({ error: 'Unauthorized' }); return; }
     const { oldPassword, newPassword } = req.body ?? {};
-    if (typeof oldPassword !== 'string' || typeof newPassword !== 'string' || newPassword.length < 6) {
-      res.status(400).json({ error: 'oldPassword and a new password of at least 6 characters are required' });
+    if (typeof oldPassword !== 'string') {
+      res.status(400).json({ error: 'oldPassword is required' });
+      return;
+    }
+    const policy = passwordPolicyError(newPassword);
+    if (policy) { res.status(400).json({ error: policy }); return; }
+    if (oldPassword === newPassword) {
+      res.status(400).json({ error: 'Your new password must be different from the current one.' });
       return;
     }
     // Always the caller's own account (a userId in the body is ignored).
     const updated = await changePassword(caller.id, oldPassword, newPassword, caller.username);
     if (!updated) { res.status(400).json({ error: 'Current password is incorrect' }); return; }
+    // The change ends sessions opened before it (authenticateToken compares
+    // iat with passwordChangedAt) and every phone's refresh token. Hand back a
+    // fresh token so the browser that made the change stays signed in.
+    await revokeAllMobileRefreshTokens(caller.id, req.body?.refreshToken);
     await auditLog(req, { module: 'auth', action: 'PASSWORD_CHANGE', entityType: 'User', entityId: caller.id, payload: {} });
-    res.status(200).json({ message: 'Password change successful' });
+    res.status(200).json({ message: 'Password change successful', token: generateToken(caller) });
   } catch (error) {
     res.status(500).json({ error: 'Internal server error' });
   }
@@ -619,8 +681,21 @@ export const deleteUserByUsername = async (req: Request, res: Response): Promise
       res.status(404).json({ error: 'User not found' });
       return;
     }
+    const caller = await callerOf(req);
+    if (!caller) { res.status(401).json({ error: 'Unauthorized' }); return; }
+    if (user.id === caller.id) {
+      res.status(400).json({ error: 'You cannot delete your own account.' });
+      return;
+    }
+    if (!mayManage(caller, user)) {
+      res.status(403).json({ error: 'Only a super admin can delete this account.' });
+      return;
+    }
 
-    await loginRepository.deleteUserByUsername(userId); // Call delete function from the repository
+    // Was deleteUserByUsername(userId) — the CALLER's id — so the admin
+    // deleted their own account instead of the one they picked.
+    await loginRepository.deleteUserByUsername(user.id);
+    await auditLog(req, { module: 'auth', action: 'USER_DELETE', entityType: 'User', entityId: user.id, payload: { username: user.username } });
     res.status(200).json({ message: `User with username ${username} has been deleted successfully.` });
   } catch (error) {
     res.status(500).json({ error: 'Internal server error' });

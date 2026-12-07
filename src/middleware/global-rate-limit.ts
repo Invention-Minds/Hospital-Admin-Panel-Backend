@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from 'express';
 import * as dotenv from 'dotenv';
 import prisma from '../service/prisma-client';
+import { clientIp as sharedClientIp } from './rate-limit';
 
 dotenv.config();
 
@@ -43,11 +44,9 @@ const config = {
 export const isWhitelisted = (ip: string): boolean =>
   ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1' || config.whitelist.includes(ip);
 
-const clientIp = (req: Request): string => {
-  const xff = req.headers['x-forwarded-for'];
-  if (typeof xff === 'string' && xff.length > 0) return xff.split(',')[0].trim();
-  return req.ip || req.socket?.remoteAddress || 'unknown';
-};
+// req.ip (trust proxy = 1) — NOT the client-supplied first X-Forwarded-For
+// entry, which let anyone claim 127.0.0.1 (whitelisted) or get a hospital IP blocked.
+const clientIp = sharedClientIp;
 
 // --- request counters --------------------------------------------------------
 interface Counter { count: number; resetAt: number; }

@@ -9,7 +9,7 @@ import axios from 'axios';
 // the controller can save a JSON snapshot of what the doctor saw.
 
 const HMIS_BASE_URL = process.env.HMIS_BASE_URL || 'http://hmis-server/api';
-const HMIS_API_KEY  = process.env.HMIS_API_KEY  || 'default-key';
+const HMIS_API_KEY  = process.env.HMIS_API_KEY || '';
 
 export interface StockProbeResult {
   ok: boolean;                  // false → probe failed; treat as unknown stock

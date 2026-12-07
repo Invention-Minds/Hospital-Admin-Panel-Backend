@@ -1,6 +1,26 @@
 import { UserRole } from '@prisma/client';
 import prisma from '../../service/prisma-client';
 import bcrypt from 'bcrypt';
+import crypto from 'crypto';
+
+/** SHA-256 hex of a mobile refresh token — the form stored in the DB. */
+export const hashRefreshToken = (token: string): string =>
+  crypto.createHash('sha256').update(token).digest('hex');
+
+/** Hashed form plus the raw form (legacy rows stored before hashing). */
+export const refreshTokenForms = (token: string): string[] => [hashRefreshToken(token), token];
+
+/** Revoke every live refresh token of a user (deactivation, admin reset, password change). */
+export async function revokeAllMobileRefreshTokens(userId: number, keepToken?: unknown): Promise<void> {
+  await prisma.mobileRefreshToken.updateMany({
+    where: {
+      userId,
+      revoked: false,
+      ...(typeof keepToken === 'string' && keepToken ? { NOT: { token: { in: refreshTokenForms(keepToken) } } } : {}),
+    },
+    data: { revoked: true },
+  });
+}
 
 class AppointmentRepository {
   async findUserByUsername(username: string) {
@@ -97,16 +117,19 @@ class AppointmentRepository {
   };
 
   // ---- Mobile refresh tokens ----
+  // Refresh tokens are stored as SHA-256 hashes (a DB dump no longer yields
+  // usable 30-day sessions). Lookups also accept a row holding the raw token,
+  // so phones signed in before this change keep working until it expires.
   async createMobileRefreshToken(userId: number, token: string, expiresAt: Date) {
     return prisma.mobileRefreshToken.create({
-      data: { userId, token, expiresAt },
+      data: { userId, token: hashRefreshToken(token), expiresAt },
     });
   }
 
   async findValidMobileRefreshToken(token: string) {
     return prisma.mobileRefreshToken.findFirst({
       where: {
-        token,
+        token: { in: refreshTokenForms(token) },
         revoked: false,
         expiresAt: { gt: new Date() },
       },
@@ -116,7 +139,7 @@ class AppointmentRepository {
 
   async revokeMobileRefreshToken(token: string) {
     return prisma.mobileRefreshToken.updateMany({
-      where: { token },
+      where: { token: { in: refreshTokenForms(token) } },
       data: { revoked: true },
     });
   }

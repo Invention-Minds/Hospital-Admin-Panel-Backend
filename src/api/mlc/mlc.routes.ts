@@ -28,9 +28,11 @@ import {
 import { authenticateToken } from "../../middleware/middleware";
 import { requireClinicalActor } from "../../middleware/audit-guard";
 import { requireDownloadGrant } from "../../middleware/require-download-grant";
+import { requireFileTypes, DOCUMENT_TYPES } from "../../service/upload-safety";
 
 const router = express.Router();
-const upload = multer({ storage: multer.memoryStorage() });
+// 15 MB per file, images/PDF only (checked by bytes in requireFileTypes).
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 10 } });
 
 // Specific paths BEFORE /:id
 router.get("/by-number", authenticateToken, getMlcCaseByNumber);
@@ -60,6 +62,7 @@ router.post(
   authenticateToken,
   requireClinicalActor,
   upload.array("files"),
+  requireFileTypes(DOCUMENT_TYPES),
   uploadMlcPhotos
 );
 router.post(
@@ -67,6 +70,7 @@ router.post(
   authenticateToken,
   requireClinicalActor,
   upload.single("file"),
+  requireFileTypes(DOCUMENT_TYPES),
   uploadExaminerSignature
 );
 router.post(
@@ -74,6 +78,7 @@ router.post(
   authenticateToken,
   requireClinicalActor,
   upload.single("file"),
+  requireFileTypes(DOCUMENT_TYPES),
   uploadSubmissionProof
 );
 

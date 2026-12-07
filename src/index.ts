@@ -129,6 +129,7 @@ import { registerWhatsappMediaCleanupCron } from './api/whatsapp-bot/whatsapp-me
 import { softAuth, securityLogger } from './middleware/security-logger';
 import { registerSecurityAlertCron, registerSecurityLogPruneCron } from './service/security-alert.cron';
 import { globalRateLimit, initGlobalRateLimit } from './middleware/global-rate-limit';
+import { sanitizeErrorResponses, finalErrorHandler } from './middleware/error-sanitizer';
 import securityRoutes from './api/security/security.routes';
 import notificationRecipientRoutes from './api/notification-recipient/notification-recipient.routes';
 
@@ -178,6 +179,9 @@ app.use(cors({
 }));
 
 app.use(helmet());
+// Strip internal error detail (Prisma errors, stack traces) from every JSON
+// error response — see middleware/error-sanitizer.ts.
+app.use(sanitizeErrorResponses);
 // Body size cap. 1gb was a DoS vector; 50mb covers base64 image/PDF JSON
 // payloads. Tune via JSON_BODY_LIMIT. File uploads use multipart (multer),
 // which is not bounded by this.
@@ -314,6 +318,9 @@ app.use(compression())
 app.get('/', (req, res) => {
   res.send('Server is up and running');
 });
+
+// Last: JSON (not Express's HTML stack page) for thrown errors, bad JSON, big bodies.
+app.use(finalErrorHandler);
 
 app.listen(PORT, () => {
   console.log(`Server is running on port ${PORT}`);

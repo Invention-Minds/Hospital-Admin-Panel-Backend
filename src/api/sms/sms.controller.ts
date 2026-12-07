@@ -276,7 +276,13 @@ export const sendOtpSmsNettyfish = async (req: Request, res: Response): Promise<
       // Compose the OTP message
       const message = `Dear ${patientName}, your One Time Password (OTP) for ${service} from Vasavi Hospitals is ${otp}. It will expire in 2 minutes. Please do not share it with anyone.`;
   
-      // Nettyfish API credentials (best practice: move to .env)
+      // Nettyfish API credentials — env only (the hard-coded fallbacks were removed).
+      const nettyfishKey = process.env.NETTYFISH_API_KEY;
+      const nettyfishClient = process.env.NETTYFISH_CLIENT_ID;
+      if (!nettyfishKey || !nettyfishClient) {
+        res.status(503).json({ error: 'SMS provider not configured' });
+        return;
+      }
       const apiUrl = process.env.NETTYFISH_SMS_URL || 'https://sms.nettyfish.com/api/v2/SendSMS';
       const payload = {
         SenderId: process.env.NETTYFISH_SENDER_ID || 'VSVIHL',
@@ -286,8 +292,8 @@ export const sendOtpSmsNettyfish = async (req: Request, res: Response): Promise<
         TemplateId: process.env.NETTYFISH_TEMPLATE_ID || '1707176181130933376',
         Message: message,
         MobileNumbers: patientPhoneNumber,
-        ApiKey: process.env.NETTYFISH_API_KEY || 'eN8jJzg1iKAqNROm5PWYmkZV/j8YHM4kMMLo0T5p26Q=',
-        ClientId: process.env.NETTYFISH_CLIENT_ID || 'f90e5d44-628a-4caa-858d-9378d9d84c66',
+        ApiKey: nettyfishKey,
+        ClientId: nettyfishClient,
       };
   
       const headers = {

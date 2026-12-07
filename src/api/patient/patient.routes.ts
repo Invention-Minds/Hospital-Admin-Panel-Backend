@@ -4,6 +4,7 @@ import { PatientController } from './patient.controller';
 import { getPatientTimeline } from './patient-timeline.controller';
 import { importPatientsCsv } from './patient-import.controller';
 import { authenticateToken } from '../../middleware/middleware';
+import { requireRole } from '../../middleware/require-role';
 
 const router = Router();
 const patientController = new PatientController();
@@ -57,7 +58,8 @@ router.get('/by-phone/:phone', authenticateToken, (req, res) => patientControlle
 router.put('/:prn', authenticateToken, (req, res) => patientController.updatePatientByPRN(req, res));
 router.get('/:id', authenticateToken, (req, res) => patientController.getPatient(req, res));
 router.put('/:id', authenticateToken, (req, res) => patientController.updatePatient(req, res));
-router.delete('/:id', authenticateToken, (req, res) => patientController.deletePatient(req, res));
+// Hard delete of a patient record — admin only (was open to every role).
+router.delete('/:id', authenticateToken, requireRole({ roles: ['admin'] }), (req, res) => patientController.deletePatient(req, res));
 router.get('/', authenticateToken, (req, res) => patientController.getPatients(req, res));
 
 export default router;

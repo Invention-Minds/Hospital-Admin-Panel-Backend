@@ -1,9 +1,10 @@
 import type { Request, Response } from 'express';
 import crypto from 'crypto';
 import prisma from '../../service/prisma-client';
-import bucket from '../../config/googeCloudStorage';
 import { auditLog } from '../../service/app-audit';
 import { pushReportReady } from '../../service/record-push.service';
+import { sniffFileType } from '../../service/upload-safety';
+import { saveUploadToServer } from '../../service/local-file-store';
 
 // Phase 9.11 — Lab & Radiology results / report attachment.
 //
@@ -48,22 +49,18 @@ const parseDate = (v: string | null | undefined): Date | null => {
   return Number.isNaN(d.getTime()) ? null : d;
 };
 
-const uploadToGcs = async (
+const storeReport = async (
   file: Express.Multer.File,
 ): Promise<{ url: string; mimeType: string; sha256: string }> => {
-  const safeName = file.originalname.replace(/[^\w.\-]/g, '_');
+  // Real type from the bytes (the route already restricts it); the stored
+  // extension follows it, never the client's label. Saved on this server under
+  // PDF_STORAGE_DIR/lab-reports/<yyyy-mm-dd>/ (was the shared GCS bucket).
+  const type = sniffFileType(file.buffer) ?? 'application/pdf';
   const datePath = new Date().toISOString().slice(0, 10); // yyyy-mm-dd
-  const objectName = `reports/${datePath}/${Date.now()}-${crypto.randomBytes(6).toString('hex')}-${safeName}`;
-  const blob = bucket.file(objectName);
-  const stream = blob.createWriteStream({ resumable: false, contentType: file.mimetype });
-  await new Promise<void>((resolve, reject) => {
-    stream.on('error', reject);
-    stream.on('finish', () => resolve());
-    stream.end(file.buffer);
-  });
+  const stored = saveUploadToServer(file.buffer, `lab-reports/${datePath}`, file.originalname, type);
   return {
-    url: `https://storage.googleapis.com/${bucket.name}/${objectName}`,
-    mimeType: file.mimetype || 'application/pdf',
+    url: stored.url,
+    mimeType: type,
     sha256: crypto.createHash('sha256').update(file.buffer).digest('hex'),
   };
 };
@@ -157,7 +154,7 @@ export const uploadResult = async (req: Request, res: Response): Promise<void> =
 
     let reportUrl: string | null = null;
     if (file) {
-      const up = await uploadToGcs(file);
+      const up = await storeReport(file);
       reportUrl = up.url;
     }
 
@@ -411,7 +408,7 @@ export const updateResult = async (req: Request, res: Response): Promise<void> =
 
     let reportUrl: string | undefined;
     if (file) {
-      const up = await uploadToGcs(file);
+      const up = await storeReport(file);
       reportUrl = up.url;
     }
 

@@ -5,7 +5,10 @@ import {
   manualUnlock,
 } from "../mhc-checkin/mhc-checkin.controller";
 
+import { authenticateToken } from "../../middleware/middleware";
+
 const router = Router();
+router.use(authenticateToken);
 
 router.post("/:id/checkin", completeCheckIn);
 router.get("/system-lock/check-in", getLock);

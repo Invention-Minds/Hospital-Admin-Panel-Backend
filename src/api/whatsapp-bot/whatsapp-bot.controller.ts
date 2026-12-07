@@ -17,6 +17,8 @@ import {
   subjectSnapshot,
 } from '../../service/appointment-event';
 import moment from 'moment-timezone';
+import { sniffFileType, EXT_FOR_TYPE, randomToken } from '../../service/upload-safety';
+import { timingSafeEqual } from '../../middleware/webhook-secret';
 
 const TZ = 'Asia/Kolkata';
 const istYmd = (d?: Date | string): string => moment(d).tz(TZ).format('YYYY-MM-DD');
@@ -126,9 +128,18 @@ const EXT_BY_MIME: Record<string, string> = {
   'audio/mpeg': '.mp3',
 };
 
-function pickExt(mime?: string, filename?: string): string {
-  if (filename && filename.includes('.')) return filename.slice(filename.lastIndexOf('.'));
-  return (mime && EXT_BY_MIME[mime]) || '';
+/**
+ * Extension + MIME for a downloaded file. Never taken from the sender's
+ * filename — files land in the public /files folder, so a document named
+ * `x.html` or `x.svg` would run as a page on our domain. PDFs/images/video are
+ * typed from their bytes; audio by WhatsApp's MIME; anything else is stored as
+ * `.bin` (served as a download, never rendered).
+ */
+function pickTypeAndExt(buffer: Buffer, mime?: string): { ext: string; mime: string } {
+  const sniffed = sniffFileType(buffer);
+  if (sniffed) return { ext: EXT_FOR_TYPE[sniffed], mime: sniffed };
+  if (mime && mime.startsWith('audio/') && EXT_BY_MIME[mime]) return { ext: EXT_BY_MIME[mime], mime };
+  return { ext: '.bin', mime: 'application/octet-stream' };
 }
 
 function mediaPlaceholder(media: InboundMedia): string {
@@ -142,13 +153,16 @@ function mediaPlaceholder(media: InboundMedia): string {
 type StoredMedia = { mediaUrl: string; mediaType: string; mediaMime?: string; fileName?: string };
 
 async function ingestMedia(media: InboundMedia): Promise<StoredMedia | null> {
+  // The id becomes part of a path on disk — accept only plain ids.
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(String(media.id ?? ''))) return null;
   const dl = await downloadMedia(media.id);
   if (!dl) return null;
   const storageDir = process.env.PDF_STORAGE_DIR || '/var/www/docminds/pdfs';
   const dir = path.join(storageDir, 'whatsapp');
   fs.mkdirSync(dir, { recursive: true });
-  const mime = media.mime ?? dl.mime;
-  const fileName = `${media.id}${pickExt(mime, media.filename)}`;
+  const { ext, mime } = pickTypeAndExt(dl.buffer, media.mime ?? dl.mime);
+  // Random part: /files is public and media ids are not secret.
+  const fileName = `${media.id}-${randomToken()}${ext}`;
   fs.writeFileSync(path.join(dir, fileName), dl.buffer);
   return {
     mediaUrl: `/files/whatsapp/${fileName}`,
@@ -991,9 +1005,11 @@ async function sendVisitHistory(from: string, prn: number): Promise<void> {
 }
 
 export const handleWebhook = async (req: Request, res: Response): Promise<void> => {
-  // Validate shared secret in the URL path.
-  if (process.env.GOBUZZ_WEBHOOK_KEY && req.params.apiKey !== process.env.GOBUZZ_WEBHOOK_KEY) {
-    res.status(401).send('unauthorized');
+  // Validate shared secret in the URL path. Fails closed when the key is not
+  // configured (it used to accept every caller), constant-time compare.
+  const expectedKey = process.env.GOBUZZ_WEBHOOK_KEY;
+  if (!expectedKey || !timingSafeEqual(String(req.params.apiKey ?? ''), expectedKey)) {
+    res.status(expectedKey ? 401 : 503).send(expectedKey ? 'unauthorized' : 'not configured');
     return;
   }
 

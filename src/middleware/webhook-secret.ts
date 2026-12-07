@@ -9,17 +9,17 @@ import crypto from 'crypto';
  * The caller must send `X-Webhook-Secret: <secret>` matching the configured
  * env value. Comparison is constant-time.
  *
- * Backward-compatible by design: if the env secret is NOT set, requests are
- * allowed but a loud warning is logged on first use. This avoids silently
- * breaking a live integration the moment this ships — but you MUST set the
- * secret (on both this server and the HMIS side) to actually close the hole.
+ * FAILS CLOSED: if the env secret is not set, every request gets 503. (It used
+ * to let requests through unauthenticated, which left payment / discharge /
+ * lab-result webhooks open to anyone.) Set the secret on this server and on
+ * the caller to enable the integration.
  */
 
-const timingSafeEqual = (a: string, b: string): boolean => {
-  const ab = Buffer.from(a);
-  const bb = Buffer.from(b);
-  if (ab.length !== bb.length) return false;
-  return crypto.timingSafeEqual(ab, bb);
+export const timingSafeEqual = (a: string, b: string): boolean => {
+  // Hash both sides so lengths always match and nothing leaks via timing.
+  const ah = crypto.createHash('sha256').update(a).digest();
+  const bh = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(ah, bh);
 };
 
 export const verifyWebhookSecret = (envVar: string) => {
@@ -28,13 +28,10 @@ export const verifyWebhookSecret = (envVar: string) => {
     const expected = process.env[envVar];
     if (!expected) {
       if (!warned) {
-        console.warn(
-          `[webhook-secret] ${envVar} is not set — inbound webhooks are UNAUTHENTICATED. ` +
-            `Set ${envVar} here and on the caller to enforce it.`
-        );
+        console.warn(`[webhook-secret] ${envVar} is not set — rejecting inbound webhooks (503) until it is.`);
         warned = true;
       }
-      next();
+      res.status(503).json({ error: 'Webhook not configured' });
       return;
     }
     const provided = req.headers['x-webhook-secret'];

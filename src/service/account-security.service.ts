@@ -134,13 +134,25 @@ export async function getMfaSetup(user: User): Promise<{ qrDataUrl: string; manu
   return { qrDataUrl: await QRCode.toDataURL(uri), manualKey: secret };
 }
 
+// Last accepted TOTP time-step per user — a code is single-use. (A captured
+// code could otherwise be replayed for the rest of its ~90 s validity window.)
+// In-memory is enough: the window is seconds long.
+const lastTotpStep = new Map<number, number>();
+
 /** Checks a 6-digit authenticator code; enables MFA on the first successful setup. */
 export async function verifyMfaCode(user: User, code: unknown): Promise<void> {
   const token = String(code ?? '').trim();
   if (!/^\d{6}$/.test(token) || !user.totpSecret) throw new SecurityError(400, 'Enter the 6-digit code from Google Authenticator.');
-  if (!authenticator.verify({ token, secret: decryptSecret(user.totpSecret) })) {
+  const delta = authenticator.checkDelta(token, decryptSecret(user.totpSecret));
+  if (delta === null) {
     throw new SecurityError(401, 'Incorrect authenticator code.');
   }
+  // allOptions() — `options` only holds what we overrode (window), not the 30 s default step.
+  const step = Math.floor(Date.now() / 1000 / authenticator.allOptions().step) + delta;
+  if (step <= (lastTotpStep.get(user.id) ?? -1)) {
+    throw new SecurityError(401, 'This code was already used. Wait for the next code in Google Authenticator.');
+  }
+  lastTotpStep.set(user.id, step);
   if (!user.totpEnabledAt) {
     await prisma.user.update({ where: { id: user.id }, data: { totpEnabledAt: new Date() } });
   }

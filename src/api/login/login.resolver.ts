@@ -25,39 +25,53 @@ export const validateMobileRefreshToken = async (token: string) => {
   return record?.user ?? null;
 };
 
-export const loginUser = async (password: string, employeeId: string) => {
-  const user = await loginRepository.findUserByEmployeeId(employeeId)
-  if (!user) return null;
-  if (user.isActive === false) return { inactive: true } as any;
-  if (bcrypt.compareSync(password, user.password)) {
-    return {
-      id: user.id,
-      username: user.username,
-      role: user.role,
-      isReceptionist: user.isReceptionist,
-      employeeId: user.employeeId,
-      subAdminType: user.subAdminType,
-      adminType: user.adminType
-    };
+// Compared against when the account doesn't exist, so a wrong ID takes as long
+// as a wrong password (response time no longer reveals which IDs exist).
+const DUMMY_HASH = bcrypt.hashSync(crypto.randomBytes(16).toString('hex'), 10);
+
+/**
+ * Password check that never throws on bad input and costs the same whether or
+ * not the account exists. Account status is only revealed AFTER a correct
+ * password (it used to say "inactive" for any password, confirming the ID).
+ */
+const passwordMatches = (password: unknown, hash: string | null | undefined): boolean => {
+  if (typeof password !== 'string' || !password) {
+    bcrypt.compareSync('x', DUMMY_HASH);
+    return false;
   }
-  return null;
+  return bcrypt.compareSync(password, hash || DUMMY_HASH) && !!hash;
+};
+
+export const loginUser = async (password: string, employeeId: string) => {
+  if (typeof employeeId !== 'string' || !employeeId.trim()) { passwordMatches(password, null); return null; }
+  const user = await loginRepository.findUserByEmployeeId(employeeId)
+  if (!user) { passwordMatches(password, null); return null; }
+  if (!passwordMatches(password, user.password)) return null;
+  if (user.isActive === false) return { inactive: true } as any;
+  return {
+    id: user.id,
+    username: user.username,
+    role: user.role,
+    isReceptionist: user.isReceptionist,
+    employeeId: user.employeeId,
+    subAdminType: user.subAdminType,
+    adminType: user.adminType
+  };
 };
 export const loginDoctor = async (password: string, userId: number) => {
   const user = await loginRepository.findUserById(userId)
-  if (!user) return null;
+  if (!user) { passwordMatches(password, null); return null; }
+  if (!passwordMatches(password, user.password)) return null;
   if (user.isActive === false) return { inactive: true } as any;
-  if (bcrypt.compareSync(password, user.password)) {
-    return {
-      id: user.id,
-      username: user.username,
-      role: user.role,
-      isReceptionist: user.isReceptionist,
-      employeeId: user.employeeId,
-      subAdminType: user.subAdminType,
-      adminType: user.adminType,
-    };
-  }
-  return null;
+  return {
+    id: user.id,
+    username: user.username,
+    role: user.role,
+    isReceptionist: user.isReceptionist,
+    employeeId: user.employeeId,
+    subAdminType: user.subAdminType,
+    adminType: user.adminType,
+  };
 };
 
 export const createUser = async (username: string, password: string, role: UserRole, isReceptionist: boolean, employeeId: string, subAdminType: string, adminType:string, createdBy: string) => {

@@ -26,6 +26,7 @@ import { auditLog } from '../../service/app-audit';
 import { backfillPatientPhone } from '../patient/patient-helper';
 import { renderVisitSummaryForAppointment, VisitSummaryError } from '../../service/record-builder.service';
 import { getNurseAllowedDepartments } from '../_shared/nursing-roles';
+import { pickUpdatable } from '../../service/safe-update';
 
 const templateLang = "en";
 
@@ -791,7 +792,10 @@ export const updateAppointment = async (req: Request, res: Response): Promise<vo
     // on the event, not on the appointment row.
     const changeReason: string | null = req.body.changeReason ?? req.body.cancelReason ?? null;
     delete updateData.changeReason;
-    console.log("updateDatsa", updateData)
+    // Own columns only — drop relation keys (nested writes) and anything that
+    // isn't an Appointment column. (No logging of the body: it holds patient data.)
+    const apptAllowed = pickUpdatable<Record<string, unknown>>('Appointment', updateData);
+    for (const k of Object.keys(updateData)) if (!(k in apptAllowed)) delete updateData[k];
 
     // Include userId if present (from JWT).
     if (userId) {

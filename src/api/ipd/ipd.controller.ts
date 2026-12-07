@@ -13,6 +13,7 @@ import { getClinicalActor } from '../../middleware/audit-guard';
 import { getNurseAllowedWardIds } from '../_shared/nursing-roles';
 import { closeDietOnDischarge, raiseDietAlert, onAdmissionTransferred } from '../dietetics/diet-lifecycle';
 import { normalizeDoctorName, resolveAdmittingDoctorId } from '../../service/doctor-name-match';
+import { pickUpdatable } from '../../service/safe-update';
 
 /** Sprint 4a Phase 1c — concise human-readable summary for the discharge response. */
 const summarizeFollowUp = (r: FollowUpResult): string => {
@@ -481,7 +482,8 @@ export const updateIpdAdmission = async (
     const admission = await prisma.ipdAdmission.update({
       where: { id },
       data: {
-        ...req.body,
+        // Own columns only — the body used to reach all 31 related tables via nested writes.
+        ...pickUpdatable('IpdAdmission', req.body),
         ...doctorFields,
         updatedBy: req.user?.username || 'system',
       },

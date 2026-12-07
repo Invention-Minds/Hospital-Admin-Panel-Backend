@@ -14,7 +14,7 @@ class HmisClient {
 
   constructor() {
     this.hmisBaseUrl = process.env.HMIS_BASE_URL || "http://hmis-server/api";
-    this.hmisApiKey = process.env.HMIS_API_KEY || "default-key";
+    this.hmisApiKey = process.env.HMIS_API_KEY || '';
 
     this.client = axios.create({
       baseURL: this.hmisBaseUrl,

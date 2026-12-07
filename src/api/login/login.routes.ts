@@ -1,12 +1,13 @@
 import { Router } from 'express';
-import { userLogin, userRegister, userResetPassword, userChangePassword, getUserDetails, deleteUserByUsername, getAllUsers, toggleUserActive, mobileRefresh, setUserDepartment, resetUserMfa, challengeMfa, challengeEmailSend, challengeEmailVerify, challengePassword, mobileChallengeMfa, mobileChallengeEmailVerify, mobileChallengePassword } from './login.controller';
+import { userLogin, userRegister, userResetPassword, userChangePassword, getUserDetails, deleteUserByUsername, getAllUsers, toggleUserActive, mobileRefresh, mobileLogout, setUserDepartment, resetUserMfa, challengeMfa, challengeEmailSend, challengeEmailVerify, challengePassword, mobileChallengeMfa, mobileChallengeEmailVerify, mobileChallengePassword } from './login.controller';
 import { authenticateToken } from '../../middleware/middleware';
 import { requireRole } from '../../middleware/require-role';
 import { rateLimit } from '../../middleware/rate-limit';
 const router = Router();
 
-// Brute-force / credential-stuffing protection: block an IP+username after
-// repeated failed logins. Counts only 401/403 responses; success clears it.
+// Brute-force / credential-stuffing protection: block after repeated failed
+// logins per IP+account AND per account (any IP). Any 4xx/5xx counts; only a
+// successful login clears it (see middleware/rate-limit.ts).
 const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 8, mode: 'failures' });
 
 // User management is admin-only (super_admin always allowed by requireRole).
@@ -20,7 +21,10 @@ router.post('/challenge/mfa', challengeLimiter, challengeMfa);
 router.post('/challenge/email/send', challengeLimiter, challengeEmailSend);
 router.post('/challenge/email/verify', challengeLimiter, challengeEmailVerify);
 router.post('/challenge/password', challengeLimiter, challengePassword);
-router.post('/mobile/refresh', mobileRefresh);
+// Refresh tokens are 384-bit random; the limiter just caps failed attempts per IP.
+const refreshLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30, mode: 'failures' });
+router.post('/mobile/refresh', refreshLimiter, mobileRefresh);
+router.post('/mobile/logout', mobileLogout);
 // App versions of the security steps: same checks, but the final step issues a mobile session (refresh token).
 router.post('/mobile/challenge/mfa', challengeLimiter, mobileChallengeMfa);
 router.post('/mobile/challenge/email/send', challengeLimiter, challengeEmailSend);

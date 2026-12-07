@@ -24,21 +24,21 @@ router.get('/booked-slots',getBookedSlots);
 router.post('/booked-slots',authenticateToken, addBookedSlot);
 router.post('/cancel-booked-slot', authenticateToken, cancelBookedSlot);
 router.post('/unavailable-dates',authenticateToken, addUnavailableDates); // New endpoint for adding unavailable dates
-router.post('/add-unavailable-dates', addUnavailableDatesBulk);
+router.post('/add-unavailable-dates', authenticateToken, addUnavailableDatesBulk);
 router.get('/unavailable-dates', getUnavailableDates); // New endpoint for getting unavailable dates
 router.get('/:id/unavailableSlots', getUnavailableSlots);
 router.get('/unavailableSlotsbyDate/:docId/:date', getUnavailableSlotsByDate);
 router.get('/docbydept', getAllDoctorWithDepartment)
-router.post('/mark-complete', updateBookedSlot),
+router.post('/mark-complete', authenticateToken, updateBookedSlot);
 router.get('/futureBookedSlots', getFutureBookedSlotsBoth);
 router.get('/futureslotsForSlotDuration',getFutureBookedSlots);
-router.post('/bulk-future-slots', getBulkFutureBookedSlots);
+router.post('/bulk-future-slots', authenticateToken, getBulkFutureBookedSlots);
 
 router.get('/get-doctor-by-userId/:userId', authenticateToken, getDoctorByUserId)
 
 // POST: Add unavailable slots for a specific doctor
 router.post('/unavailableSlots', authenticateToken, addUnavailableSlots);// New endpoint for getting unavailable slots
-router.patch('/:doctorId/mark-available', markDatesAsAvailable);
+router.patch('/:doctorId/mark-available', authenticateToken, markDatesAsAvailable);
 router.get('/:id', async (req, res) => {
   await getDoctorById(req, res);  // Awaiting to ensure proper response flow
 });
@@ -51,11 +51,11 @@ router.get('/available',authenticateToken, getAvailableDoctors);
 router.get('/available/count',authenticateToken, getAvailableDoctorsCount);
 router.post('/add-extra-slots',authenticateToken, addExtraSlot);
 router.get('/:id/extraslots', getExtraSlots);
-router.put('/:doctorId/room', updateRoomNo);
+router.put('/:doctorId/room', authenticateToken, updateRoomNo);
 
 
 // POST /api/doctors/:doctorId/signature
-router.post("/:doctorId/signature", uploadDoctorSignature);
+router.post("/:doctorId/signature", authenticateToken, uploadDoctorSignature);
 
 
 

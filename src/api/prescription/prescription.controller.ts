@@ -49,6 +49,10 @@ export const createPrescription = async (req: Request, res: Response) => {
             duration: tablet.duration,
             instructions: tablet.instructions,
             quantity: tablet.quantity,
+            // 'ml' | 'g' | 'nos' — what the quantity counts (syrup ml, tablets nos).
+            quantityUnit: typeof tablet.quantityUnit === 'string' && tablet.quantityUnit.trim()
+              ? tablet.quantityUnit.trim().slice(0, 10)
+              : null,
           })),
         },
       },

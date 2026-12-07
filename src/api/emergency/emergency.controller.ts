@@ -4,6 +4,7 @@ import { pushEmergencyToHmis } from "../hmis-sync/hmis-client";
 import { createHmisAuditLog } from "../hmis-sync/hmis-audit";
 import { syncWithHmis } from "../hmis-sync/hmis-sync-wrapper";
 import { convertEmergencyToIpd } from "../conversion/emergency-to-ipd";
+import { pickUpdatable } from '../../service/safe-update';
 
 // Generate PRN for emergency case
 const generateEmergencyPRN = async (): Promise<string> => {
@@ -445,11 +446,8 @@ export const updateEmergency = async (
 ): Promise<void> => {
   try {
     const { id } = req.params;
-    const body = { ...req.body };
-    // Strip fields that shouldn't be overwritten directly
-    delete body.id;
-    delete body.prn;
-    delete body.createdAt;
+    // Own columns only (no relation writes); id/prn/audit fields are server-owned.
+    const body = pickUpdatable('Emergency', req.body, ['prn']);
 
     const emergency = await prisma.emergency.update({
       where: { id: parseInt(id) },

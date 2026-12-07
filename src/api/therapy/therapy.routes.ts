@@ -47,52 +47,55 @@ import { authenticateToken } from "../../middleware/middleware";
 
 const router = Router();
 
+// Public: booking + availability lookups (kept open for website booking).
 router.post("/", createTherapyAppointment);
-router.get("/", getAllTherapyAppointments);
-router.patch("/checkin/:id", checkInTherapyAppointment);
 router.get("/ayurveda-doctors", getAyurvedaDoctors);
-router.get("/schedule/:date", getTherapyScheduleByDate);
-
-// Therapist availability (blocks-only model)
 router.get("/availability", getTherapistAvailability);
-router.post("/unavailable-dates", addTherapistUnavailableDates);
 router.get("/unavailable-dates", getTherapistUnavailableDates);
-router.post("/unavailable-slots", addTherapistUnavailableSlots);
-router.patch("/therapist/:therapistId/mark-available", markTherapistDatesAvailable);
 router.get("/therapist/:therapistId/unavailable-slots", getTherapistUnavailableSlots);
 
+// Everything else is staff-only.
+router.get("/", authenticateToken, getAllTherapyAppointments);
+router.patch("/checkin/:id", authenticateToken, checkInTherapyAppointment);
+router.get("/schedule/:date", authenticateToken, getTherapyScheduleByDate);
+
+// Therapist availability (blocks-only model)
+router.post("/unavailable-dates", authenticateToken, addTherapistUnavailableDates);
+router.post("/unavailable-slots", authenticateToken, addTherapistUnavailableSlots);
+router.patch("/therapist/:therapistId/mark-available", authenticateToken, markTherapistDatesAvailable);
+
 // Multi-day therapy courses
-router.get("/planned-days", getPlannedDaysByDate);
-router.post("/courses", createTherapyCourse);
-router.get("/courses", getTherapyCourses);
-router.post("/courses/:id/reschedule-preview", previewCourseReschedule);
-router.post("/courses/:id/reschedule", applyCourseReschedule);
-router.patch("/courses/:id/cancel", cancelTherapyCourse);
-router.get("/courses/:id", getTherapyCourseById);
-router.get('/confirmed',getConfirmedAppointments);
-router.get('/cancelled',getCancelledAppointments);
-router.get('/completed', getCompletedAppointments);
-router.patch("/cancel/:id", cancelTherapyAppointment);
+router.get("/planned-days", authenticateToken, getPlannedDaysByDate);
+router.post("/courses", authenticateToken, createTherapyCourse);
+router.get("/courses", authenticateToken, getTherapyCourses);
+router.post("/courses/:id/reschedule-preview", authenticateToken, previewCourseReschedule);
+router.post("/courses/:id/reschedule", authenticateToken, applyCourseReschedule);
+router.patch("/courses/:id/cancel", authenticateToken, cancelTherapyCourse);
+router.get("/courses/:id", authenticateToken, getTherapyCourseById);
+router.get('/confirmed', authenticateToken, getConfirmedAppointments);
+router.get('/cancelled', authenticateToken, getCancelledAppointments);
+router.get('/completed', authenticateToken, getCompletedAppointments);
+router.patch("/cancel/:id", authenticateToken, cancelTherapyAppointment);
 router.patch("/lock/:id", authenticateToken, lockTherapyAppointment);
-router.patch("/unlock/:id", unlockTherapyAppointment);
-router.get("/today-confirmed/:therapistId", getTodayCheckedInTherapiesByTherapist);
-router.get('/today-checkedin', getTodayConfirmedTherapies)
-router.patch("/progress/:id", updateTherapyProgress);
-router.put("/:id", updateTherapyAppointment);
+router.patch("/unlock/:id", authenticateToken, unlockTherapyAppointment);
+router.get("/today-confirmed/:therapistId", authenticateToken, getTodayCheckedInTherapiesByTherapist);
+router.get('/today-checkedin', authenticateToken, getTodayConfirmedTherapies)
+router.patch("/progress/:id", authenticateToken, updateTherapyProgress);
+router.put("/:id", authenticateToken, updateTherapyAppointment);
 
 
-router.post("/therapy", createTherapy);
-router.get("/therapy", getAllTherapies);
-router.get("/therapy/:id", getTherapyById);
-router.put("/therapy/:id", updateTherapy);
-router.delete("/therapy/:id", deleteTherapy);
+router.post("/therapy", authenticateToken, createTherapy);
+router.get("/therapy", authenticateToken, getAllTherapies);
+router.get("/therapy/:id", authenticateToken, getTherapyById);
+router.put("/therapy/:id", authenticateToken, updateTherapy);
+router.delete("/therapy/:id", authenticateToken, deleteTherapy);
 
 
-router.post("/therapist", createTherapist);
-router.get("/therapist", getAllTherapists);
-router.get("/therapist/:id", getTherapistById);
-router.put("/therapist/:id", updateTherapist);
-router.delete("/therapist/:id", deleteTherapist);
+router.post("/therapist", authenticateToken, createTherapist);
+router.get("/therapist", authenticateToken, getAllTherapists);
+router.get("/therapist/:id", authenticateToken, getTherapistById);
+router.put("/therapist/:id", authenticateToken, updateTherapist);
+router.delete("/therapist/:id", authenticateToken, deleteTherapist);
 
 export default router;
 

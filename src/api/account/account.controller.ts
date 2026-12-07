@@ -1,8 +1,11 @@
 import type { Request, Response } from 'express';
 import bcrypt from 'bcrypt';
+import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import prisma from '../../service/prisma-client';
 import { auditLog, auditLogAs } from '../../service/app-audit';
+import { revokeAllMobileRefreshTokens } from '../login/login.repository';
+import { sendSecurityNotice } from '../../service/mailer.service';
 import {
   PASSWORD_MAX_AGE_DAYS, SecurityError, maskEmail, normalizeEmail, passwordPolicyError, requiresMfa, sendEmailOtp, verifyEmailOtp,
 } from '../../service/account-security.service';
@@ -25,10 +28,8 @@ const me = (req: Request) => (typeof req.user?.id === 'number' ? req.user.id : n
 
 /** Other phones signed in to this account (their refresh tokens) stop working. This phone's stays. */
 async function signOutOtherPhones(userId: number, keepRefreshToken?: unknown) {
-  await prisma.mobileRefreshToken.updateMany({
-    where: { userId, revoked: false, ...(typeof keepRefreshToken === 'string' && keepRefreshToken ? { NOT: { token: keepRefreshToken } } : {}) },
-    data: { revoked: true },
-  });
+  // Tokens are stored hashed (legacy rows raw) — the helper matches both forms.
+  await revokeAllMobileRefreshTokens(userId, keepRefreshToken);
 }
 
 /** GET /api/account/me */
@@ -68,11 +69,21 @@ export const getMe = async (req: Request, res: Response): Promise<void> => {
   }
 };
 
-/** POST /api/account/email/send { email } — a code to the NEW address. */
+/**
+ * POST /api/account/email/send { email, currentPassword } — a code to the NEW address.
+ * The current password is required: the account email receives download OTPs
+ * and password-reset codes, so moving it with only a (possibly stolen) session
+ * token would be a permanent account takeover.
+ */
 export const sendEmailChangeCode = async (req: Request, res: Response): Promise<void> => {
   try {
     const id = me(req);
     if (!id) { res.status(401).json({ error: 'Unauthorized' }); return; }
+    const pw = req.body?.currentPassword;
+    const acct = await prisma.user.findUnique({ where: { id }, select: { password: true } });
+    if (!acct || typeof pw !== 'string' || !bcrypt.compareSync(pw, acct.password)) {
+      throw new SecurityError(400, 'Enter your current password to change your email.');
+    }
     const email = normalizeEmail(req.body?.email);
     if (!email) throw new SecurityError(400, 'Please enter a valid email address.');
     const taken = await prisma.user.findFirst({ where: { email, NOT: { id } }, select: { id: true } });
@@ -95,6 +106,15 @@ export const verifyEmailChange = async (req: Request, res: Response): Promise<vo
     const before = await prisma.user.findUnique({ where: { id }, select: { email: true } });
     await prisma.user.update({ where: { id }, data: { email, emailVerifiedAt: new Date() } });
     await auditLog(req, { module: 'security', action: 'EMAIL_CHANGE', entityType: 'User', entityId: id, payload: { from: before?.email ? maskEmail(before.email) : null, to: maskEmail(email) } });
+    // Tell the previous address, so an unexpected change is noticed.
+    if (before?.email && before.email !== email) {
+      void sendSecurityNotice(
+        before.email,
+        'Your DocMinds account email was changed',
+        `The email address on your DocMinds account was changed to ${maskEmail(email)}.\n\n` +
+          'If you did not make this change, contact your hospital administrator immediately.',
+      );
+    }
     res.status(200).json({ data: { email } });
   } catch (error) {
     fail(res, error, 'verifyEmailChange');
@@ -127,7 +147,28 @@ export const changeMyPassword = async (req: Request, res: Response): Promise<voi
 // ── Forgot password (signed out) ──────────────────────────────────────────
 
 const RESET_TTL = '15m';
-type ResetPayload = { id: number; purpose: 'password_reset' };
+type ResetPayload = { rid?: string; id?: number; purpose: 'password_reset' };
+
+// AES-256-GCM with a key derived from JWT_SECRET. Every token gets a fresh IV,
+// so "no account" (0) and a real id are indistinguishable from outside.
+const resetKey = () => crypto.createHash('sha256').update(`${process.env.JWT_SECRET}:password-reset-id`).digest();
+function sealResetId(id: number): string {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', resetKey(), iv);
+  const enc = Buffer.concat([c.update(String(id), 'utf8'), c.final()]);
+  return Buffer.concat([iv, c.getAuthTag(), enc]).toString('base64url');
+}
+function openResetId(sealed: string): number {
+  try {
+    const raw = Buffer.from(sealed, 'base64url');
+    const d = crypto.createDecipheriv('aes-256-gcm', resetKey(), raw.subarray(0, 12));
+    d.setAuthTag(raw.subarray(12, 28));
+    const id = Number(Buffer.concat([d.update(raw.subarray(28)), d.final()]).toString('utf8'));
+    return Number.isInteger(id) && id > 0 ? id : 0;
+  } catch {
+    return 0;
+  }
+}
 
 /** Same lookup as sign-in: 10/12-digit number → doctor/therapist phone, anything else → employee ID. */
 async function findAccount(identifier: string): Promise<{ id: number; email: string | null; emailVerifiedAt: Date | null; isActive: boolean } | null> {
@@ -168,7 +209,9 @@ export const forgotStart = async (req: Request, res: Response): Promise<void> =>
       }
     }
     void auditLogAs(req, { id: usable ? acct.id : null, username: null }, { module: 'security', action: 'PASSWORD_RESET_REQUEST', payload: { found: !!usable } });
-    const token = jwt.sign({ id: usable ? acct.id : 0, purpose: 'password_reset' } satisfies ResetPayload, process.env.JWT_SECRET as string, { algorithm: 'HS256', expiresIn: RESET_TTL });
+    // The account id is ENCRYPTED in the token: a JWT body is readable base64,
+    // and a plain `id: 0` vs a real id told anyone whether the account exists.
+    const token = jwt.sign({ rid: sealResetId(usable ? acct.id : 0), purpose: 'password_reset' } satisfies ResetPayload, process.env.JWT_SECRET as string, { algorithm: 'HS256', expiresIn: RESET_TTL });
     res.status(200).json({ data: { message: GENERIC, token } });
   } catch (error) {
     fail(res, error, 'forgotStart');
@@ -185,6 +228,7 @@ export const forgotFinish = async (req: Request, res: Response): Promise<void> =
       throw new SecurityError(401, 'This reset has expired. Start again.');
     }
     if (p.purpose !== 'password_reset') throw new SecurityError(401, 'Invalid reset. Start again.');
+    p.id = typeof p.rid === 'string' ? openResetId(p.rid) : (p.id ?? 0); // p.id: tokens issued before this change
     if (!p.id) throw new SecurityError(400, 'That code is not right. Check it, or ask IT to reset your password.');
     const policy = passwordPolicyError(req.body?.newPassword);
     if (policy) throw new SecurityError(400, policy);
