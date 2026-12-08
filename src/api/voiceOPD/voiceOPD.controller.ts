@@ -52,10 +52,11 @@ export const voiceAssessment = async (req: Request, res: Response) => {
                     content: `
         You are a medical assistant.
 
-        Split the doctor's dictation into these four sections:
+        Split the doctor's dictation into these five sections:
 
         history
         examination
+        diagnosis
         investigation
         treatmentPlan
 
@@ -64,11 +65,15 @@ export const voiceAssessment = async (req: Request, res: Response) => {
         - Do NOT return objects.
         - Do NOT nest anything.
         - Do NOT add extra fields.
+        - diagnosis: only the diagnosis / impression the doctor actually states
+          (e.g. "Imp viral pharyngitis" → "Viral pharyngitis"). Never infer one;
+          if none is stated, return "".
         - Return only this JSON structure:
 
         {
           "history": "text",
           "examination": "text",
+          "diagnosis": "text",
           "investigation": "text",
           "treatmentPlan": "text"
         }

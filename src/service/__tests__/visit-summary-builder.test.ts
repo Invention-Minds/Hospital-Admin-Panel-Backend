@@ -75,6 +75,14 @@ describe('web OPD assessment', () => {
     expect(out.appointment.prnNumber).toBe(9900007);
   });
 
+  it('prints the diagnosis line in the Diagnosis box, not inside the treatment plan', async () => {
+    prismaMock.oPDAssessment.findFirst.mockResolvedValue({ ...assessment, treatmentPlan: 'Diagnosis: Viral fever\n\nRest' });
+    await renderVisitSummaryForAppointment(5902);
+    const input = renderOpdNotePdf.mock.calls[0][0];
+    expect(input.diagnosis).toBe('Viral fever');
+    expect(input.sections[3]).toEqual({ label: 'Treatment plan', value: 'Rest' });
+  });
+
   it('falls back to the appointment vitals when the note has none', async () => {
     prismaMock.oPDAssessment.findFirst.mockResolvedValue({ ...assessment, bp: '', pulse: '', hr: '', spo2: '', temp: '', rr: '', weight: '' });
     await renderVisitSummaryForAppointment(5902);

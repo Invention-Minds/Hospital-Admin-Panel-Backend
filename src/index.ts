@@ -319,6 +319,11 @@ app.get('/', (req, res) => {
   res.send('Server is up and running');
 });
 
+// Unmatched routes: JSON 404 instead of Express's "Cannot GET /x" HTML page.
+app.use((_req, res) => {
+  res.status(404).json({ error: 'Not found' });
+});
+
 // Last: JSON (not Express's HTML stack page) for thrown errors, bad JSON, big bodies.
 app.use(finalErrorHandler);
 

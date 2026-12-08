@@ -9,10 +9,11 @@ import type { Request, Response } from 'express';
 
 const update = jest.fn();
 const create = jest.fn();
+const findUnique = jest.fn();
 
 jest.mock('../../../service/prisma-client', () => ({
   __esModule: true,
-  default: { oPDAssessment: { update, create } },
+  default: { oPDAssessment: { update, create, findUnique } },
 }));
 jest.mock('../../conversion/opd-to-ipd', () => ({ convertOpdToIpd: jest.fn() }));
 jest.mock('../../conversion/opd-refer-for-admission', () => ({ proposeFromOpd: jest.fn() }));
@@ -61,7 +62,7 @@ describe('PUT /api/opd/:id', () => {
     expect(where).toEqual({ id: 12 });
     expect(data).toMatchObject({
       name: 'Test Patient', age: '45', uhId: 'UH1', oralDiet: 'Normal',
-      screeningReq: true, implantCounsel: false, history: 'h', treatmentPlan: 't',
+      screeningReq: true, implantCounsel: false, history: 'h', treatmentPlan: 'Diagnosis: d\n\nt',
       doctorName: 'Dr. Sujendra',
     });
   });
@@ -89,6 +90,57 @@ describe('PUT /api/opd/:id', () => {
     expect(data.noteTemplateId).toBe('tpl1');
     expect(JSON.parse(data.templatedValues as string)).toEqual({ _schema: [{ key: 'f1' }], _values: { f1: 'x' } });
     expect(data).not.toHaveProperty('templatedValueMap');
+  });
+});
+
+describe('Diagnosis (stored as the first line of treatmentPlan, like the mobile app)', () => {
+  it('create saves the diagnosis and returns it split out for the form', async () => {
+    const res = await run(createOpdAssessment, { ...formBody, diagnosis: 'Viral fever', treatmentPlan: 'Dolo 650 TDS' }, {} as any);
+    expect(create.mock.calls[0][0].data.treatmentPlan).toBe('Diagnosis: Viral fever\n\nDolo 650 TDS');
+    expect(res.body).toMatchObject({ diagnosis: 'Viral fever', treatmentPlan: 'Dolo 650 TDS' });
+  });
+
+  it('a diagnosis with an empty plan is still saved', async () => {
+    await run(createOpdAssessment, { ...formBody, diagnosis: 'URTI', treatmentPlan: '' }, {} as any);
+    expect(create.mock.calls[0][0].data.treatmentPlan).toBe('Diagnosis: URTI');
+  });
+
+  it('no diagnosis leaves the plan as typed', async () => {
+    await run(createOpdAssessment, { ...formBody, diagnosis: '', treatmentPlan: 'Rest' }, {} as any);
+    expect(create.mock.calls[0][0].data.treatmentPlan).toBe('Rest');
+  });
+
+  it('update with only the diagnosis keeps the saved plan', async () => {
+    findUnique.mockResolvedValue({ treatmentPlan: 'Diagnosis: Old\n\nKeep this plan' });
+    await run(updateOpdAssessment, { diagnosis: 'New dx' });
+    expect(update.mock.calls[0][0].data.treatmentPlan).toBe('Diagnosis: New dx\n\nKeep this plan');
+  });
+
+  it('update with only the plan keeps the saved diagnosis', async () => {
+    findUnique.mockResolvedValue({ treatmentPlan: 'Diagnosis: Keep dx\n\nOld plan' });
+    await run(updateOpdAssessment, { treatmentPlan: 'New plan' });
+    expect(update.mock.calls[0][0].data.treatmentPlan).toBe('Diagnosis: Keep dx\n\nNew plan');
+  });
+
+  it('update without either leaves treatmentPlan untouched', async () => {
+    await run(updateOpdAssessment, { history: 'x' });
+    expect(update.mock.calls[0][0].data.treatmentPlan).toBeUndefined();
+    expect(findUnique).not.toHaveBeenCalled();
+  });
+
+  it('clearing the diagnosis removes the line', async () => {
+    await run(updateOpdAssessment, { diagnosis: '', treatmentPlan: 'Plan only' });
+    expect(update.mock.calls[0][0].data.treatmentPlan).toBe('Plan only');
+  });
+
+  it('a client still sending the combined text does not double the line', async () => {
+    await run(updateOpdAssessment, { diagnosis: 'Dx', treatmentPlan: 'Diagnosis: Dx\n\nPlan' });
+    expect(update.mock.calls[0][0].data.treatmentPlan).toBe('Diagnosis: Dx\n\nPlan');
+  });
+
+  it('a drawn plan (data:image) is stored unchanged', async () => {
+    await run(updateOpdAssessment, { diagnosis: 'Dx', treatmentPlan: 'data:image/png;base64,AAA' });
+    expect(update.mock.calls[0][0].data.treatmentPlan).toBe('data:image/png;base64,AAA');
   });
 });
 

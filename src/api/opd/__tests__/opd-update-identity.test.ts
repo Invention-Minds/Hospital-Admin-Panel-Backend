@@ -11,6 +11,8 @@ jest.mock('../../../service/prisma-client', () => ({
   default: {
     oPDAssessment: {
       update: jest.fn(),
+      // A plan-only update reads the saved row to keep its diagnosis line.
+      findUnique: jest.fn().mockResolvedValue(null),
     },
   },
 }));

@@ -11,10 +11,16 @@ import {
 
 // Download gate:
 //   1. email OTP → grant valid 60 min (X-Download-Grant)
-//   2. every download: image captcha + reason → DownloadLog row + one-time
+//   2. every download: image captcha (currently OFF — DOWNLOAD_CAPTCHA_ENABLED) + reason → DownloadLog row + one-time
 //      ticket (X-Download-Ticket) that server file routes consume.
 const router = Router();
 router.use(authenticateToken);
+
+// Picture puzzle on every download. Switched OFF for now (OTP grant + reason
+// still required, DownloadLog still written). Set to true to bring it back —
+// the frontend has the same flag in download-otp-dialog.component.ts; flip both
+// together. The captcha code and /captcha route are kept intact.
+export const DOWNLOAD_CAPTCHA_ENABLED = false;
 
 const MIN_REASON = 5;
 const MAX_REASON = 500;
@@ -93,7 +99,7 @@ router.post('/authorize', async (req: Request, res: Response) => {
     if (!isValidDownloadGrant(req.headers['x-download-grant'], userId)) {
       throw new SecurityError(428, 'Email OTP verification is required to download.');
     }
-    verifyCaptcha(req.body?.captchaId, req.body?.captchaAnswer, userId);
+    if (DOWNLOAD_CAPTCHA_ENABLED) verifyCaptcha(req.body?.captchaId, req.body?.captchaAnswer, userId);
 
     const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
     if (reason.length < MIN_REASON) throw new SecurityError(400, `Please enter a reason (at least ${MIN_REASON} characters).`);

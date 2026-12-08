@@ -18,8 +18,10 @@ import { syncPrescriptionToHmis } from '../prescription/prescription-sync';
 // they own. Users without a Doctor row (admins) see every doctor's queue.
 
 const TZ = 'Asia/Kolkata';
-/** OPDAssessment has no diagnosis column; it is stored as the first line of treatmentPlan. */
-export const DX_PREFIX = 'Diagnosis: ';
+// OPDAssessment has no diagnosis column; it is stored as the first line of
+// treatmentPlan. The helpers live in opd-diagnosis.ts (shared with the web form + PDF).
+import { joinPlan, splitPlan } from './opd-diagnosis';
+export { DX_PREFIX, joinPlan, splitPlan } from './opd-diagnosis';
 
 export type OpdVisitState = 'waiting' | 'in_consultation' | 'done' | 'postponed';
 
@@ -28,21 +30,6 @@ export function visitState(a: { checkedOut: boolean | null; endConsultation: boo
   if (a.checkedOut) return 'in_consultation';
   if (a.postPond) return 'postponed';
   return 'waiting';
-}
-
-export function joinPlan(diagnosis: string | null | undefined, plan: string | null | undefined): string | null {
-  const dx = diagnosis?.trim();
-  const rest = plan?.trim() ?? '';
-  if (!dx) return rest || null;
-  return rest ? `${DX_PREFIX}${dx}\n\n${rest}` : `${DX_PREFIX}${dx}`;
-}
-
-export function splitPlan(stored: string | null | undefined): { diagnosis: string; treatmentPlan: string } {
-  const text = stored ?? '';
-  if (!text.startsWith(DX_PREFIX)) return { diagnosis: '', treatmentPlan: text };
-  const nl = text.indexOf('\n');
-  const first = nl === -1 ? text : text.slice(0, nl);
-  return { diagnosis: first.slice(DX_PREFIX.length).trim(), treatmentPlan: nl === -1 ? '' : text.slice(nl).trim() };
 }
 
 /** "10:30 AM" → minutes since midnight, for ordering; unparsable times sort last. */

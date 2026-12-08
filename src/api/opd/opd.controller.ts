@@ -7,6 +7,7 @@ import { auditLog } from '../../service/app-audit';
 import { snapshotTemplateFields } from '../note-template/note-template.controller';
 import { generateTemplatedOpdDraft, OpdFieldDef } from '../../service/opd-assessment-ai';
 import { raiseByRule } from '../incident/rule-catalogue';
+import { planForSave, withDiagnosis } from './opd-diagnosis';
 
 // Phase 9.21 — AI auto-fill of an OPD note template from the doctor's dictation.
 // POST /api/opd/ai-draft  body: { noteTemplateId, dictation, header? }
@@ -51,7 +52,7 @@ export const aiDraftOpd = async (req: Request, res: Response): Promise<void> => 
  * note failed. Fields the body doesn't carry come back `undefined`, which
  * Prisma leaves untouched on update.
  */
-export function mapOpdFormToColumns(body: Record<string, any>) {
+export function mapOpdFormToColumns(body: Record<string, any>, existingPlan?: string | null) {
   return {
     name: body.patientName,
     age: body.age != null ? String(body.age) : undefined,
@@ -82,7 +83,9 @@ export function mapOpdFormToColumns(body: Record<string, any>) {
     history: body.history,
     examination: body.examination,
     investigation: body.investigation,
-    treatmentPlan: body.treatmentPlan,
+    // The form's Diagnosis box has no column of its own — it is saved as the
+    // first line of treatmentPlan, the same way the mobile app saves it.
+    treatmentPlan: planForSave(body, existingPlan),
 
     doctorSealSign: body.doctorSign,
     doctorName: body.doctorName,
@@ -124,7 +127,7 @@ export const createOpdAssessment = async (req: Request, res: Response): Promise<
       };
 
       const opd = await prisma.oPDAssessment.create({ data });
-      res.status(200).json(opd);
+      res.status(200).json(withDiagnosis(opd));
 
       // Phase 9.24 — auto-incident: OPD saved with no clinical narrative
       // (neither legacy hand-written sections nor a filled template).
@@ -150,7 +153,7 @@ export const getOpdAssessmentById = async (req: Request, res: Response): Promise
     const opd = await prisma.oPDAssessment.findFirst({
       where: { appointmentId: Number(req.params.appointmentId) }
     });
-    res.status(200).json(opd);
+    res.status(200).json(opd ? withDiagnosis(opd) : opd);
   } catch (error) {
     res.status(500).json({ error: error instanceof Error ? error.message : 'Error fetching OPD assessment' });
   }
@@ -169,7 +172,13 @@ export const updateOpdAssessment = async (req: Request, res: Response): Promise<
 
     // Same mapping as create. id, appointmentId, createdBy and timestamps are
     // never taken from the body, so an edit can't move or re-attribute a note.
-    const data: Record<string, unknown> = mapOpdFormToColumns(req.body);
+    // When only one of diagnosis / treatment plan is sent, the other is kept
+    // from the saved row (they share the treatmentPlan column).
+    const partialPlan = (req.body?.diagnosis === undefined) !== (req.body?.treatmentPlan === undefined);
+    const existing = partialPlan
+      ? await prisma.oPDAssessment.findUnique({ where: { id: Number(req.params.id) }, select: { treatmentPlan: true } })
+      : null;
+    const data: Record<string, unknown> = mapOpdFormToColumns(req.body, existing?.treatmentPlan);
 
     if (noteTemplateId && templatedValueMap) {
       const fieldDefs = await snapshotTemplateFields(noteTemplateId);
@@ -184,7 +193,7 @@ export const updateOpdAssessment = async (req: Request, res: Response): Promise<
       where: { id: Number(req.params.id) },
       data,
     });
-    res.status(200).json(updated);
+    res.status(200).json(withDiagnosis(updated));
   } catch (error) {
     res.status(500).json({ error: error instanceof Error ? error.message : 'Error updating OPD assessment' });
   }
@@ -211,7 +220,7 @@ export const getOpdByAppointmentId = async (req: Request, res: Response): Promis
         return;
       }
 
-      res.status(200).json(opd);
+      res.status(200).json(withDiagnosis(opd));
     } catch (error) {
       res.status(500).json({ error: error instanceof Error ? error.message : 'Error fetching OPD assessment' });
     }
