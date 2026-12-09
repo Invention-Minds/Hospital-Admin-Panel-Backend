@@ -23,7 +23,10 @@ interface PrescriptionForSync {
  * Sync prescription to HMIS pharmacy via the audit-wrapped pipeline.
  */
 export const syncPrescriptionToHmis = async (
-  prescriptionData: PrescriptionForSync
+  prescriptionData: PrescriptionForSync,
+  // An edited prescription goes through the same push (HMIS has no update call),
+  // tagged so the audit trail shows it replaced the original.
+  action: 'prescription_created' | 'prescription_updated' = 'prescription_created',
 ): Promise<void> => {
   const hmisPayload = {
     prn: prescriptionData.prn,
@@ -46,7 +49,7 @@ export const syncPrescriptionToHmis = async (
     direction: "push",
     module: "pharmacy",
     entityType: "prescription",
-    action: "prescription_created",
+    action,
     payload: prescriptionData,
     operation: () => pushPrescription(hmisPayload),
   });

@@ -10,7 +10,7 @@ const prismaMock = {
   patientDetails: { findUnique: jest.fn() },
   oPDAssessment: { findFirst: jest.fn() },
   doctorNote: { findFirst: jest.fn(), findUnique: jest.fn() },
-  doctor: { findUnique: jest.fn() },
+  doctor: { findUnique: jest.fn(), findFirst: jest.fn() },
   investigationOrder: { findMany: jest.fn() },
   prescription: { findMany: jest.fn() },
 };
@@ -103,6 +103,45 @@ describe('web OPD assessment', () => {
     expect((await renderVisitSummaryForAppointment(5902)).doctorName).toBe('Dr. C');
     prismaMock.oPDAssessment.findFirst.mockResolvedValue({ ...assessment, doctorName: null, consultant: '' });
     expect((await renderVisitSummaryForAppointment(5902)).doctorName).toBe('Dr. Booked');
+  });
+});
+
+describe('two consultants, same patient, same day', () => {
+  const assessment = {
+    id: 29, appointmentId: 5902, doctorName: 'Dr. Nikhil Hegde', consultant: '', department: 'Orthopedics', age: '24', gender: 'Male',
+    bp: '', pulse: '', hr: '', spo2: '', temp: '', rr: '', weight: '',
+    history: 'Low back pain', examination: '', investigation: '', treatmentPlan: '', noteTemplateId: null, templatedValues: null,
+  };
+  const tab = (brandName: string) => ({ brandName, genericName: brandName, frequency: '1-0-1', duration: '5 days', instructions: '', quantity: 10, quantityUnit: null });
+
+  beforeEach(() => {
+    prismaMock.appointment.findUnique.mockResolvedValue({ ...APPT, doctorId: 12, doctorName: 'Dr. Nikhil Hegde' });
+    prismaMock.oPDAssessment.findFirst.mockResolvedValue(assessment);
+    prismaMock.doctor.findUnique.mockResolvedValue({ id: 12, name: 'Nikhil Hegde', userId: 501, signUrl: null, kmcNumber: null });
+    prismaMock.prescription.findMany.mockResolvedValue([
+      { prescribedBy: 'Dr. Apoorva M', prescribedById: '88', tablets: [tab('0.45% Normal Saline'), tab('DOLO')] },
+      { prescribedBy: 'Dr. Nikhil Hegde', prescribedById: '501', tablets: [tab('ZERODOL SP TAB')] }, // saved with the user id
+      { prescribedBy: 'Dr. Nikhil Hegde', prescribedById: 'x', tablets: [tab('DISPERZYME TAB')] },  // matched by name
+    ]);
+  });
+
+  it('prints only the visit doctor\'s medicines', async () => {
+    await renderVisitSummaryForAppointment(5902);
+    const names = renderOpdNotePdf.mock.calls[0][0].medicines.map((m: { name: string }) => m.name);
+    expect(names).toEqual(['ZERODOL SP TAB', 'DISPERZYME TAB']);
+  });
+
+  it('asks only for the visit doctor\'s investigation orders', async () => {
+    await renderVisitSummaryForAppointment(5902);
+    expect(prismaMock.investigationOrder.findMany.mock.calls[0][0].where).toEqual({ prn: '9900007', date: '2026-12-01', doctorId: 12 });
+  });
+
+  it('keeps today\'s behaviour when the visit has no doctor on record', async () => {
+    prismaMock.appointment.findUnique.mockResolvedValue({ ...APPT, doctorId: null, doctorName: '' });
+    prismaMock.oPDAssessment.findFirst.mockResolvedValue({ ...assessment, doctorName: '' });
+    prismaMock.doctor.findUnique.mockResolvedValue(null);
+    await renderVisitSummaryForAppointment(5902);
+    expect(renderOpdNotePdf.mock.calls[0][0].medicines).toHaveLength(4);
   });
 });
 

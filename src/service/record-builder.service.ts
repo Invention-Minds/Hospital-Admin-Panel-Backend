@@ -4,6 +4,8 @@ import { PRIVATE_DIR, savePrivateFile } from './record-access.service';
 import { resolveStoredFilePath } from './local-file-store';
 import { renderReportPdf, renderOpdNotePdf, renderPrescriptionPdf, type TemplateFieldDef } from './record-pdf.service';
 import { generateDischargePDF } from '../api/ipd/discharge-pdf-generator';
+import { splitPlan } from '../api/opd/opd-diagnosis';
+import { normalizeDoctorName } from './doctor-name-match';
 
 // Single place that turns a record reference into a PDF on PRIVATE storage.
 // Used by both the WhatsApp bot ("My Records") and the push/journey engine, so
@@ -86,8 +88,36 @@ function vitalsLine(v: { bp?: string; pulse?: string; spo2?: string; temp?: stri
   ].filter(Boolean).join('   ');
 }
 
-/** The rest of a visit (same PRN, same date): appointment vitals, tests ordered, medicines. */
-async function loadVisitExtras(prn: number, date: string) {
+/** The visit's doctor, for keeping another consultant's same-day orders/medicines out. */
+type VisitDoctor = { id?: number | null; name?: string | null };
+
+/**
+ * Was this prescription written by the visit's doctor? Prescriptions carry no
+ * appointment link: web saves the Doctor id or the user id in prescribedById,
+ * mobile the user id, and both save the doctor's name in prescribedBy.
+ */
+function prescribedByDoctor(
+  rx: { prescribedBy: string; prescribedById: string | null },
+  doc: { id: number; name: string; userId: number | null },
+): boolean {
+  const byId = rx.prescribedById?.trim();
+  if (byId && (byId === String(doc.id) || (doc.userId != null && byId === String(doc.userId)))) return true;
+  const name = normalizeDoctorName(rx.prescribedBy);
+  return !!name && name === normalizeDoctorName(doc.name);
+}
+
+/**
+ * The rest of a visit (same PRN, same date): appointment vitals, tests ordered,
+ * medicines. When the visit's doctor is known, only THAT doctor's tests and
+ * medicines are included — a patient seen by two consultants the same day must
+ * not get the other consultant's prescription on this summary.
+ */
+async function loadVisitExtras(prn: number, date: string, visitDoctor?: VisitDoctor) {
+  const doc = visitDoctor?.id
+    ? await prisma.doctor.findUnique({ where: { id: visitDoctor.id }, select: { id: true, name: true, userId: true } })
+    : nonBlank(visitDoctor?.name)
+      ? await prisma.doctor.findFirst({ where: { name: visitDoctor!.name!.trim() }, select: { id: true, name: true, userId: true } })
+      : null;
   const [appt, orders, rx] = await Promise.all([
     prisma.appointment.findFirst({
       where: { prnNumber: prn, date },
@@ -95,13 +125,16 @@ async function loadVisitExtras(prn: number, date: string) {
       select: { BPs: true, BPd: true, pulse: true, spo2: true, temp: true, weight: true, RR: true, age: true, gender: true, department: true },
     }),
     prisma.investigationOrder.findMany({
-      where: { prn: String(prn), date },
+      where: { prn: String(prn), date, ...(doc ? { doctorId: doc.id } : {}) },
       select: { labTests: { select: { description: true } }, radiologyTests: { select: { description: true } } },
     }),
     prisma.prescription.findMany({
       where: { prn: String(prn), prescribedDate: date },
-      select: { tablets: { select: { brandName: true, genericName: true, frequency: true, duration: true, instructions: true, quantity: true, quantityUnit: true } } },
-    }),
+      select: {
+        prescribedBy: true, prescribedById: true,
+        tablets: { select: { brandName: true, genericName: true, frequency: true, duration: true, instructions: true, quantity: true, quantityUnit: true }, orderBy: { id: 'asc' } },
+      },
+    }).then((rows) => (doc ? rows.filter((p) => prescribedByDoctor(p, doc)) : rows)),
   ]);
   const apptVitals = appt
     ? vitalsLine({
@@ -137,7 +170,7 @@ async function renderDoctorNotePdf(noteId: number, prn: number, patientName: str
   const n = await prisma.doctorNote.findUnique({ where: { id: noteId } });
   if (!n) return null;
   const doc = n.doctorId ? await prisma.doctor.findUnique({ where: { id: n.doctorId }, select: { name: true, departmentName: true } }) : null;
-  const extras = await loadVisitExtras(n.prn, n.date);
+  const extras = await loadVisitExtras(n.prn, n.date, { id: n.doctorId, name: doc?.name });
   const buffer = await renderOpdNotePdf({
     patientName, prn, doctorName: doc?.name ?? '-', date: n.date,
     age: extras.appt?.age ?? null, gender: extras.appt?.gender ?? null, department: doc?.departmentName ?? extras.appt?.department ?? null,
@@ -189,13 +222,16 @@ export async function renderVisitSummaryForAppointment(appointmentId: number): P
   const a = await prisma.oPDAssessment.findFirst({ where: { appointmentId: appt.id }, orderBy: { id: 'desc' } });
   if (a) {
     const doctorName = nonBlank(a.doctorName) ?? nonBlank(a.consultant) ?? nonBlank(appt.doctorName) ?? '-';
-    const extras = await loadVisitExtras(prn, appt.date);
+    const extras = await loadVisitExtras(prn, appt.date, { id: appt.doctorId, name: appt.doctorName });
     const assessmentVitals = vitalsLine({
       bp: nonBlank(a.bp), pulse: nonBlank(a.pulse) ?? nonBlank(a.hr), spo2: nonBlank(a.spo2),
       temp: nonBlank(a.temp), rr: nonBlank(a.rr), weight: nonBlank(a.weight),
     });
+    // Diagnosis is stored as the first line of treatmentPlan (web form and mobile app).
+    const plan = splitPlan(a.treatmentPlan);
     const buffer = await renderOpdNotePdf({
       patientName, prn, doctorName, date: appt.date,
+      diagnosis: plan.diagnosis || null,
       age: nonBlank(a.age) ?? appt.age ?? null,
       gender: nonBlank(a.gender) ?? appt.gender ?? null,
       department: nonBlank(a.department) ?? appt.department ?? null,
@@ -205,7 +241,7 @@ export async function renderVisitSummaryForAppointment(appointmentId: number): P
         { label: 'History', value: a.history },
         { label: 'Examination', value: a.examination },
         { label: 'Investigation', value: a.investigation },
-        { label: 'Treatment plan', value: a.treatmentPlan },
+        { label: 'Treatment plan', value: plan.treatmentPlan },
       ],
       investigations: extras.investigations,
       medicines: extras.medicines,

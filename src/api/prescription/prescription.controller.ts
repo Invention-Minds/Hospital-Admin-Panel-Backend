@@ -4,7 +4,108 @@ import prisma from '../../service/prisma-client';
 import { syncPrescriptionToHmis } from './prescription-sync';
 import { checkPaymentGate } from '../../service/payment-gate';
 import { auditLog } from '../../service/app-audit';
-import { pushPrescriptionReady } from '../../service/record-push.service';
+import { normalizeDoctorName } from '../../service/doctor-name-match';
+import moment from 'moment-timezone';
+
+/** One prescribed drug row as stored on Tablet. Shared by create and edit. */
+function tabletRowData(tablet: any) {
+  return {
+    genericName: tablet.genericName,
+    brandName: tablet.brandName,
+    frequency: tablet.frequency,
+    duration: tablet.duration,
+    instructions: tablet.instructions,
+    quantity: tablet.quantity,
+    // 'ml' | 'g' | 'nos' — what the quantity counts (syrup ml, tablets nos).
+    quantityUnit: typeof tablet.quantityUnit === 'string' && tablet.quantityUnit.trim()
+      ? tablet.quantityUnit.trim().slice(0, 10)
+      : null,
+  };
+}
+
+/**
+ * Is the logged-in user the doctor who wrote this prescription? Matched on the
+ * stored prescriber id (web saves the Doctor id or the user id, mobile the user
+ * id) or, failing that, the prescriber's name against the user's Doctor row.
+ */
+export async function isPrescriber(
+  user: { id: number; username?: string } | undefined,
+  rx: { prescribedBy: string; prescribedById: string | null },
+): Promise<boolean> {
+  if (!user || typeof user.id !== 'number') return false;
+  const doctor = await prisma.doctor.findFirst({ where: { userId: user.id }, select: { id: true, name: true } });
+  const ids = new Set([String(user.id), ...(user.username ? [user.username] : []), ...(doctor ? [String(doctor.id)] : [])]);
+  if (rx.prescribedById && ids.has(String(rx.prescribedById).trim())) return true;
+  return !!doctor && !!normalizeDoctorName(rx.prescribedBy) && normalizeDoctorName(rx.prescribedBy) === normalizeDoctorName(doctor.name);
+}
+
+/**
+ * PUT /api/prescription/:prescriptionId — the prescribing doctor corrects their
+ * own prescription on the day it was written. Replaces the drug rows, logs the
+ * before/after, and re-sends it through the HMIS step (which follows the HMIS
+ * on/off switch). No WhatsApp is sent.
+ */
+export const updatePrescription = async (req: Request, res: Response) => {
+  try {
+    const { prescriptionId } = req.params;
+    const tablets = Array.isArray(req.body?.tablets)
+      ? req.body.tablets.filter((t: any) => t && (String(t.genericName ?? '').trim() || String(t.brandName ?? '').trim()))
+      : [];
+    if (!tablets.length) {
+      res.status(400).json({ message: 'Add at least one medicine.' });
+      return;
+    }
+
+    const existing = await prisma.prescription.findUnique({
+      where: { prescriptionId },
+      include: { tablets: { orderBy: { id: 'asc' } } },
+    });
+    if (!existing) {
+      res.status(404).json({ message: 'Prescription not found' });
+      return;
+    }
+    if (!(await isPrescriber(req.user as any, existing))) {
+      res.status(403).json({ message: 'Only the doctor who wrote this prescription can edit it.' });
+      return;
+    }
+    const today = moment().tz('Asia/Kolkata').format('YYYY-MM-DD');
+    if (existing.prescribedDate !== today) {
+      res.status(403).json({ message: 'Only today\'s prescriptions can be edited.' });
+      return;
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      await tx.tablet.deleteMany({ where: { prescriptionId } });
+      return tx.prescription.update({
+        where: { prescriptionId },
+        data: { tablets: { create: tablets.map(tabletRowData) } },
+        include: { tablets: { orderBy: { id: 'asc' } } },
+      });
+    });
+
+    const brief = (rows: any[]) => rows.map((t) => ({
+      genericName: t.genericName, brandName: t.brandName, frequency: t.frequency, duration: t.duration,
+      instructions: t.instructions, quantity: t.quantity, quantityUnit: t.quantityUnit,
+    }));
+    await auditLog(req, {
+      module: 'prescription',
+      action: 'UPDATE',
+      entityType: 'Prescription',
+      entityId: existing.id,
+      payload: { prescriptionId, prn: existing.prn, before: brief(existing.tablets), after: brief(updated.tablets) },
+    });
+
+    res.status(200).json({ message: 'Prescription updated', data: updated });
+
+    // Same HMIS step as a new prescription (off while HMIS push is switched off).
+    syncPrescriptionToHmis(updated, 'prescription_updated').catch((err) =>
+      console.error('HMIS prescription sync (update) failed:', err)
+    );
+  } catch (error) {
+    console.error('Error updating prescription:', error);
+    res.status(500).json({ message: 'Internal server error' });
+  }
+};
 
 export const generatePrescriptionId = async (): Promise<string> => {
   const latest = await prisma.prescription.findFirst({
@@ -42,18 +143,7 @@ export const createPrescription = async (req: Request, res: Response) => {
         prescribedById,
         prescribedByKMC,
         tablets: {
-          create: tablets.map((tablet: any) => ({
-            genericName: tablet.genericName,
-            brandName: tablet.brandName,
-            frequency: tablet.frequency,
-            duration: tablet.duration,
-            instructions: tablet.instructions,
-            quantity: tablet.quantity,
-            // 'ml' | 'g' | 'nos' — what the quantity counts (syrup ml, tablets nos).
-            quantityUnit: typeof tablet.quantityUnit === 'string' && tablet.quantityUnit.trim()
-              ? tablet.quantityUnit.trim().slice(0, 10)
-              : null,
-          })),
+          create: tablets.map(tabletRowData),
         },
       },
       include: {
@@ -69,8 +159,9 @@ export const createPrescription = async (req: Request, res: Response) => {
       payload: { prescriptionId, prn, tabletCount: tablets?.length ?? 0, appointmentId },
     });
 
-    // WhatsApp: send the patient their prescription.
-    pushPrescriptionReady(prescriptionId).catch((e) => console.warn('[prescription] whatsapp push failed:', (e as Error).message));
+    // No automatic WhatsApp here: the patient gets the medicines inside the visit
+    // summary, sent only when the doctor presses WhatsApp on the OPD note.
+    // (pushPrescriptionReady in record-push.service is kept for later use.)
 
     res.status(201).json({ message: 'Prescription created', data: newPrescription });
 
