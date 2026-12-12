@@ -5,6 +5,7 @@ import { resolveStoredFilePath } from './local-file-store';
 import { renderReportPdf, renderOpdNotePdf, renderPrescriptionPdf, type TemplateFieldDef } from './record-pdf.service';
 import { generateDischargePDF } from '../api/ipd/discharge-pdf-generator';
 import { splitPlan } from '../api/opd/opd-diagnosis';
+import { followUpPrintText, vaccinationPrintRows } from '../api/opd/opd-followup-vaccination';
 import { normalizeDoctorName } from './doctor-name-match';
 
 // Single place that turns a record reference into a PDF on PRIVATE storage.
@@ -245,6 +246,8 @@ export async function renderVisitSummaryForAppointment(appointmentId: number): P
       ],
       investigations: extras.investigations,
       medicines: extras.medicines,
+      vaccinations: vaccinationPrintRows(a.vaccinations),
+      followUp: followUpPrintText(a.followUp, appt.date),
       ...(await doctorSignature(appt.doctorId, a.kmcNo)),
     });
     return { buffer, fileName, appointment, doctorName };

@@ -7,6 +7,7 @@ import {
   admitToIpd,
   referForAdmission,
   aiDraftOpd,
+  getOpdFollowUps,
 } from './opd.controller';
 import {
   getMyOpdQueue,
@@ -39,6 +40,8 @@ router.post('/my-queue/:appointmentId/send-notes', authenticateToken, requireDoc
 router.post('/my-queue/:appointmentId/prescription', authenticateToken, requireDoctor, requireClinicalActor, signMyPrescription);
 
 router.post('/', authenticateToken, requireClinicalActor, createOpdAssessment);
+// Follow-up chosen on each appointment's OPD note (Today's list label). Before /:id.
+router.get('/follow-ups', authenticateToken, getOpdFollowUps);
 router.get('/:id', authenticateToken, getOpdAssessmentById);
 router.put('/:id', authenticateToken, requireClinicalActor, updateOpdAssessment);
 router.delete('/:id', authenticateToken, requireClinicalActor, deleteOpdAssessment);

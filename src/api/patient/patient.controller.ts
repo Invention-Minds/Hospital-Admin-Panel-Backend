@@ -5,6 +5,7 @@ import prisma from '../../service/prisma-client';
 import { generatePRN, syncPatientToHmis } from './patient-helper';
 import { stripAuditFields } from '../../middleware/audit-guard';
 import { auditLog } from '../../service/app-audit';
+import { patientPayload } from '../_shared/patient-contact';
 
 
 // ─── Phase 1 — validation helpers ────────────────────────────────────────
@@ -223,7 +224,7 @@ export class PatientController {
       const { id } = req.params;
       const patient = await this.patientRepository.getPatientById(Number(id));
       if (patient) {
-        res.status(200).json(patient);
+        res.status(200).json(patientPayload(res, patient));
       } else {
         res.status(404).json({ message: 'Patient not found' });
       }
@@ -272,7 +273,7 @@ export class PatientController {
       const limit = Number.isInteger(requested) && requested > 0 ? Math.min(requested, 50) : 20;
 
       const patients = await this.patientRepository.searchByPrn(q, limit);
-      res.status(200).json(patients);
+      res.status(200).json(patientPayload(res, patients));
     } catch (error) {
       console.error('searchPatients failed:', error);
       res.status(500).json({ message: 'Error searching patients', error });
@@ -304,7 +305,7 @@ export class PatientController {
     try {
       const allPatients = await this.patientRepository.getAllPatients();
       // console.log(allPatients)
-      res.status(200).send(allPatients);
+      res.status(200).send(patientPayload(res, allPatients));
     } catch (error) {
       res.status(500).json({ message: 'Error deleting patient', error });
     }
@@ -388,7 +389,7 @@ export class PatientController {
           })
         : [];
 
-      res.json({
+      res.json(patientPayload(res, {
         appointments: appointments,
         serviceAppointments: serviceAppointments,
         services: services,
@@ -399,7 +400,7 @@ export class PatientController {
         investigationOrders: investigationOrders,
         opdAssessments: opdAssessments,
         ophthalmologyPrescriptions: ophthalmologyPrescriptions
-      });
+      }));
   
     } catch (error) {
       console.error('Error fetching data by PRN:', error);

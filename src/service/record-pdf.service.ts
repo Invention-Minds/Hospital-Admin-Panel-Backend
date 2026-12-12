@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
 import { applyJmrhLetterhead, drawJmrhFooter, CONTENT_TOP } from '../api/_shared/pdf-letterhead';
+import { VACCINATION_COLUMNS } from '../api/opd/opd-followup-vaccination';
 
 // Renders patient-facing record PDFs (report / OPD note / prescription) on the
 // hospital letterhead. Discharge summaries use the existing
@@ -199,6 +200,10 @@ export async function renderOpdNotePdf(input: {
   sections?: { label: string; value: string | null | undefined }[];
   investigations?: string[];
   medicines?: Medicine[];
+  /** Vaccination table rows, in VACCINATION_COLUMNS order (opd-followup-vaccination.ts). */
+  vaccinations?: string[][] | null;
+  /** Follow-up line, ready to print ("Review after 1 week (on 19 Dec 2026)"). */
+  followUp?: string | null;
   /** Doctor's KMC registration number, printed under their name. */
   doctorKmc?: string | null;
   /** Absolute path of the doctor's uploaded signature image, drawn above their name. */
@@ -290,7 +295,7 @@ export async function renderOpdNotePdf(input: {
       for (const f of filled) templateField(f, input.template.values[f.key]);
     }
   } else {
-    if (input.diagnosis?.trim()) diagnosisBox(input.diagnosis);
+    block('Diagnosis', input.diagnosis);
     block('Chief complaints', input.chiefComplaints);
     block('General examination', input.generalExamination);
     const sys = ([['CVS', input.cvs], ['RS', input.rs], ['CNS', input.cns], ['P/A', input.pa]] as const).filter(([, v]) => v && v.trim());
@@ -387,6 +392,10 @@ export async function renderOpdNotePdf(input: {
 
   if (!input.template) block('Advice', input.advice);
 
+  // Last clinical lines of the OPD note (printed for template notes too).
+  if (input.vaccinations?.length) vaccinationTable(input.vaccinations);
+  block('Follow-up / Review', input.followUp);
+
   // Closing note + signature block (signature image, name, KMC no.)
   const signPath = input.doctorSignPath && fs.existsSync(input.doctorSignPath) ? input.doctorSignPath : null;
   room(signPath ? 120 : 80);
@@ -410,7 +419,7 @@ export async function renderOpdNotePdf(input: {
   doc.font('B').fontSize(10).fillColor(INK).text(input.doctorName, signX, ny, { width: signW, align: 'right' });
   doc.font('R').fontSize(8.5).fillColor(MUTED).text(`Consultant${input.department ? ` · ${input.department}` : ''}`, signX, doc.y, { width: signW, align: 'right' });
   if (input.doctorKmc?.trim()) {
-    doc.font('R').fontSize(8.5).fillColor(MUTED).text(`KMC No: ${input.doctorKmc.trim()}`, signX, doc.y, { width: signW, align: 'right' });
+    doc.font('R').fontSize(8.5).fillColor(MUTED).text(`Medical Reg. No: ${input.doctorKmc.trim()}`, signX, doc.y, { width: signW, align: 'right' });
   }
   doc.x = X0;
   doc.y = Math.max(doc.y, noteBottom);
@@ -448,16 +457,39 @@ export async function renderOpdNotePdf(input: {
     doc.x = X0;
     doc.moveDown(0.25);
   }
-  function diagnosisBox(v: string) {
-    doc.font('M').fontSize(11);
-    const h = doc.heightOfString(v.trim(), { width: W - 28 }) + 30;
-    room(h + 8);
-    const y = doc.y;
-    doc.roundedRect(X0, y, W, h, 6).lineWidth(1).fillAndStroke('#FFFFFF', TEAL);
-    doc.font('B').fontSize(7.5).fillColor(TEAL).text('DIAGNOSIS', X0 + 14, y + 8, { characterSpacing: 0.5 });
-    doc.font('M').fontSize(11).fillColor(INK).text(v.trim(), X0 + 14, y + 19, { width: W - 28 });
+  /** Vaccination section — the immunisation card's columns, styled like the medicines table. */
+  function vaccinationTable(rows: string[][]) {
+    heading('Vaccination');
+    const widths = [58, 108, 62, 62, 68, 85];
+    const cols = VACCINATION_COLUMNS.map((t, i) => ({ t, w: widths[i] ?? W - widths.reduce((a, b) => a + b, 0) }));
+    const headRow = () => {
+      room(22);
+      const y = doc.y;
+      doc.rect(X0, y, W, 20).fill(TEAL);
+      let x = X0;
+      for (const c of cols) {
+        doc.font('B').fontSize(8).fillColor('#FFFFFF').text(c.t, x + 5, y + 6, { width: c.w - 8, lineBreak: false });
+        x += c.w;
+      }
+      doc.y = y + 20;
+    };
+    headRow();
+    rows.forEach((vals, i) => {
+      doc.font('R').fontSize(8.5);
+      const h = Math.max(20, ...vals.map((v, k) => doc.heightOfString(v, { width: cols[k].w - 10 }) + 10));
+      if (doc.y + h > PAGE_BOTTOM) { doc.addPage(); headRow(); }
+      const y = doc.y;
+      if (i % 2 === 1) doc.rect(X0, y, W, h).fill('#F6FAFA');
+      let x = X0;
+      vals.forEach((v, k) => {
+        doc.font(k === 1 ? 'M' : 'R').fontSize(8.5).fillColor(INK).text(v, x + 5, y + 5, { width: cols[k].w - 10 });
+        x += cols[k].w;
+      });
+      doc.moveTo(X0, y + h).lineTo(X1, y + h).lineWidth(0.5).strokeColor(RULE).stroke();
+      doc.y = y + h;
+    });
     doc.x = X0;
-    doc.y = y + h + 12;
+    doc.moveDown(0.8);
   }
   function templateField(f: TemplateFieldDef, raw: unknown) {
     if (f.type === 'table') {
@@ -479,7 +511,6 @@ export async function renderOpdNotePdf(input: {
       }
     } else {
       const v = formatValue(f.type, raw);
-      if (/diagnos/i.test(f.label) && v) return diagnosisBox(v);
       labelledTitle(f.label);
       body(v);
     }

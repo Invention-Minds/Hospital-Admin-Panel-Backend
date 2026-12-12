@@ -2,15 +2,18 @@
 
 import { Router } from 'express';
 import { authenticateToken } from '../../middleware/middleware';
+import { optionalAuth } from '../../middleware/optional-auth';
 import {  adminDoctorLateLogin, cancelExpiredAppointments, checkAndSendReminders,CornSchedular,doctorAvailability,individualComplete,loginRemainder,markComplete,remainderForAdmin,reminderForServices,scheduleForWaiting,sendAdminMessage,sendDoctorMessage,sendLabReportMessage,sendRadiologyMessage,sendRadioReportMessage,sendServiceWhatsappMessage,sendWhatsAppChatbot,sendWhatsAppFollowUpMessage,sendWhatsAppMessage, timeElevenRemainder, timeNineRemainder, timeThreeRemainder, updateEstimation, waitingTimeMessage } from './whatsapp.controller'; // Ensure this path is correct
 
 const router = Router();
 
-// Public — called anonymously by the Rashtrotthana website booking + chatbot
-// (D:\Rashtrotthana\rashtrotthana-hospital). Do not add auth without updating it.
-router.post('/send', sendWhatsAppMessage);
-router.post('/send-receive-message',sendWhatsAppChatbot);
-router.post('/send-service-message', sendServiceWhatsappMessage)
+// Staff sends from the admin panel. The Rashtrotthana website used to call /send
+// and /send-receive-message anonymously; those patient acknowledgements are now
+// sent by the server when the booking is saved, so an anonymous call is answered
+// 200 without sending (see the handlers). optionalAuth sets req.user for staff.
+router.post('/send', optionalAuth, sendWhatsAppMessage);
+router.post('/send-receive-message', optionalAuth, sendWhatsAppChatbot);
+router.post('/send-service-message', authenticateToken, sendServiceWhatsappMessage)
 
 // Staff-only sends (admin panel).
 // Cloud Scheduler — removed. Its work (checkAndSendReminders + remainderForAdmin

@@ -8,6 +8,7 @@ import { snapshotTemplateFields } from '../note-template/note-template.controlle
 import { generateTemplatedOpdDraft, OpdFieldDef } from '../../service/opd-assessment-ai';
 import { raiseByRule } from '../incident/rule-catalogue';
 import { planForSave, withDiagnosis } from './opd-diagnosis';
+import { followUpForSave, vaccinationsForSave } from './opd-followup-vaccination';
 
 // Phase 9.21 — AI auto-fill of an OPD note template from the doctor's dictation.
 // POST /api/opd/ai-draft  body: { noteTemplateId, dictation, header? }
@@ -92,6 +93,9 @@ export function mapOpdFormToColumns(body: Record<string, any>, existingPlan?: st
     kmcNo: body.kmcNo,
     staffName: body.staffName,
     staffEmpId: body.staffEmpId,
+
+    followUp: followUpForSave(body.followUp),
+    vaccinations: vaccinationsForSave(body.vaccinations),
   };
 }
 
@@ -147,6 +151,32 @@ export const createOpdAssessment = async (req: Request, res: Response): Promise<
   };
   
   
+
+/**
+ * GET /api/opd/follow-ups?appointmentIds=1,2,3 → [{ appointmentId, followUp }]
+ * The follow-up chosen on each appointment's OPD note, for the Today's list
+ * label. Only notes that have one are returned; at most 500 ids.
+ */
+export const getOpdFollowUps = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const ids = String(req.query.appointmentIds ?? '')
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0)
+      .slice(0, 500);
+    if (!ids.length) { res.status(200).json([]); return; }
+    const rows = await prisma.oPDAssessment.findMany({
+      where: { appointmentId: { in: ids }, followUp: { not: null } },
+      select: { appointmentId: true, followUp: true },
+      orderBy: { id: 'asc' }, // latest note per appointment wins below
+    });
+    const byAppt = new Map<number, string>();
+    for (const r of rows) if (r.appointmentId != null && r.followUp) byAppt.set(r.appointmentId, r.followUp);
+    res.status(200).json([...byAppt].map(([appointmentId, followUp]) => ({ appointmentId, followUp })));
+  } catch (error) {
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Error fetching follow-ups' });
+  }
+};
 
 export const getOpdAssessmentById = async (req: Request, res: Response): Promise<void> => {
   try {

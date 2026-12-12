@@ -27,6 +27,13 @@ import { backfillPatientPhone } from '../patient/patient-helper';
 import { renderVisitSummaryForAppointment, VisitSummaryError } from '../../service/record-builder.service';
 import { getNurseAllowedDepartments } from '../_shared/nursing-roles';
 import { pickUpdatable } from '../../service/safe-update';
+import {
+  isStaffRequest,
+  allowPublicIp,
+  cleanPersonName,
+  cleanPrefix,
+  sendPublicBookingAck,
+} from '../../service/public-messaging';
 
 const templateLang = "en";
 
@@ -213,6 +220,48 @@ export const createAppointment = async (req: Request, res: Response): Promise<vo
   try {
     req.body.status = req.body.status === 'Confirm' ? 'confirmed' :
       req.body.status === 'Cancel' ? 'cancelled' : req.body.status;
+
+    // Anonymous = public website / chatbot. It may only ask for an appointment:
+    // the status is always 'pending' (staff confirm it), the doctor's name comes
+    // from the DB, the patient name is reduced to letters, and fields that link
+    // to records or staff are dropped. The patient acknowledgement is sent below
+    // from the saved row — the website no longer calls /whatsapp/send or /sms/*.
+    const isPublic = !isStaffRequest(req);
+    const publicChannel: 'website' | 'chatbot' = req.body?.channel === 'chatbot' ? 'chatbot' : 'website';
+    if (isPublic) {
+      if (!allowPublicIp(req, 'booking', 10)) {
+        res.status(429).json({ error: 'Too many requests. Please call the hospital to book.' });
+        return;
+      }
+      const publicDoctor = await doctorRepository.getDoctorById(Number(req.body.doctorId));
+      if (!publicDoctor) {
+        res.status(400).json({ error: 'Doctor not found' });
+        return;
+      }
+      const cleanName = cleanPersonName(req.body.patientName);
+      if (!cleanName) {
+        res.status(400).json({ error: 'Patient name is required' });
+        return;
+      }
+      req.body = {
+        ...req.body,
+        patientName: cleanName,
+        prefix: cleanPrefix(req.body.prefix) || null,
+        doctorId: publicDoctor.id,
+        doctorName: publicDoctor.name,
+        doctorType: publicDoctor.doctorType,
+        status: 'pending',
+        requestVia: 'Online',
+        smsSent: false,
+        emailSent: false,
+        messageSent: false,
+        prnNumber: undefined,
+        serviceId: undefined,
+        patientType: undefined,
+        userId: undefined,
+      };
+    }
+
     const {
       patientName,
       phoneNumber,
@@ -367,6 +416,7 @@ export const createAppointment = async (req: Request, res: Response): Promise<vo
       console.log("New Notification:", newNotification);
       notifyPendingAppointments(newNotification);
       res.status(201).json(newAppointment);
+      if (isPublic) void sendPublicBookingAck(newAppointment, publicChannel);
       return;
     }
 

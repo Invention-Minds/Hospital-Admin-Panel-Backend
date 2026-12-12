@@ -54,12 +54,13 @@ const router = Router();
 // Authorization header. Needs a short-lived stream ticket (follow-up).
 router.get('/updates', registerForUpdates);
 router.post('/notify-consultation-start', authenticateToken, broadcastConsultationStart);
-// Both stay public — anonymous website booking must keep working. optionalAuth
-// only decodes a token when one is sent (the admin panel always does), so a
-// staff booking is attributed to that user in the lifecycle trail instead of
-// being recorded as "unknown". It never rejects a request.
+// Stays public — anonymous website/chatbot booking. optionalAuth only decodes a
+// token when one is sent (the admin panel always does), so a staff booking is
+// attributed to that user. Without a token createAppointment only accepts a
+// 'pending' request and sends the patient acknowledgement itself.
 router.post('/', optionalAuth, createAppointment);
-router.post('/new', optionalAuth, createNewAppointment);
+// Bulk create — no website or app caller; staff only.
+router.post('/new', authenticateToken, createNewAppointment);
 // Sends a clinical document to the patient — needs an identified actor for the
 // audit row that records every send.
 router.post('/send-visit-summary', authenticateToken, requireClinicalActor, sendVisitSummary);

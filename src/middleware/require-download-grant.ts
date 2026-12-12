@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import prisma from '../service/prisma-client';
 import { isValidDownloadGrant, readDownloadTicket } from '../service/account-security.service';
+import { skipsDownloadVerification } from '../api/download-otp/doctor-download-pause';
 
 /**
  * File-download routes need both:
@@ -12,11 +13,17 @@ import { isValidDownloadGrant, readDownloadTicket } from '../service/account-sec
  */
 export const requireDownloadGrant = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   const userId = req.user?.id;
-  if (typeof userId !== 'number' || !isValidDownloadGrant(req.headers['x-download-grant'], userId)) {
+  if (typeof userId !== 'number') {
     res.status(428).json({ error: 'Email OTP verification is required to download.', code: 'DOWNLOAD_OTP_REQUIRED' });
     return;
   }
   try {
+    // Doctors skip the OTP grant until DOCTOR_DOWNLOAD_PAUSE_UNTIL; the
+    // one-time ticket (= a DownloadLog row) is still required below.
+    if (!isValidDownloadGrant(req.headers['x-download-grant'], userId) && !(await skipsDownloadVerification(userId))) {
+      res.status(428).json({ error: 'Email OTP verification is required to download.', code: 'DOWNLOAD_OTP_REQUIRED' });
+      return;
+    }
     const logId = readDownloadTicket(req.headers['x-download-ticket'], userId);
     const consumed = logId
       ? await prisma.downloadLog.updateMany({

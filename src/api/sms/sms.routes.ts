@@ -3,6 +3,8 @@
 import { Router } from 'express';
 import {  sendOtpSmsNettyfish, sendSMS, sendSMSChatbot, sendSMSforHealthCheckup, sendSMSforRadiology } from './sms.controller'; // Ensure this path is correct
 import { rateLimit } from '../../middleware/rate-limit';
+import { authenticateToken } from '../../middleware/middleware';
+import { optionalAuth } from '../../middleware/optional-auth';
 
 const router = Router();
 
@@ -10,11 +12,14 @@ const router = Router();
 // to stop SMS flooding/abuse. Counts every request, not just failures.
 const otpLimiter = rateLimit({ windowMs: 10 * 60 * 1000, max: 5, mode: 'all' });
 
-// Define the route for sending WhatsApp messages
-router.post('/send-sms', sendSMS);
-router.post('/sms-chatbot',sendSMSChatbot);
-router.post('/send-sms-package', sendSMSforHealthCheckup);
-router.post('/send-sms-radiology',sendSMSforRadiology);
+// /send-sms: staff (admin panel). Anonymous calls from an old website build get a
+// 200 without sending — POST /appointments sends the acknowledgement now.
+router.post('/send-sms', optionalAuth, sendSMS);
+// /sms-chatbot: anonymous may only send an OTP (validated + limited in the handler).
+router.post('/sms-chatbot', optionalAuth, sendSMSChatbot);
+// Admin panel only.
+router.post('/send-sms-package', authenticateToken, sendSMSforHealthCheckup);
+router.post('/send-sms-radiology', authenticateToken, sendSMSforRadiology);
 router.post('/send-otp-vasavi', otpLimiter, sendOtpSmsNettyfish )
 
 

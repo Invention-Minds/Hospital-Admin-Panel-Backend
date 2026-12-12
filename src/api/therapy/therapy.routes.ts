@@ -48,7 +48,8 @@ import { authenticateToken } from "../../middleware/middleware";
 const router = Router();
 
 // Public: booking + availability lookups (kept open for website booking).
-router.post("/", createTherapyAppointment);
+// Staff only — the admin panel is the only caller (the website has no therapy booking).
+router.post("/", authenticateToken, createTherapyAppointment);
 router.get("/ayurveda-doctors", getAyurvedaDoctors);
 router.get("/availability", getTherapistAvailability);
 router.get("/unavailable-dates", getTherapistUnavailableDates);

@@ -37,6 +37,8 @@ import {
   createConflict,
   resolveConflict,
 } from "./hmis-hardening.controller";
+// OPD Phase 1 — inbound events pushed by the HMIS
+import { receiveHmisEvent, listInboundEvents, getInboundEvent } from "./hmis-inbound.controller";
 import { authenticateToken } from "../../middleware/middleware";
 import { verifyWebhookSecret } from "../../middleware/webhook-secret";
 import { requireDownloadGrant } from "../../middleware/require-download-grant";
@@ -54,6 +56,10 @@ router.post("/webhooks/radiology-result-ready", webhookAuth, radiologyResultRead
 router.post("/webhooks/pharmacy-dispensed", webhookAuth, pharmacyDispensedWebhook);
 router.post("/webhooks/bed-status-update", webhookAuth, bedStatusUpdateWebhook);
 router.post("/webhooks/discharge-confirmed", webhookAuth, dischargeConfirmedWebhook);
+
+// OPD Phase 1 event push (one event per request). Own secret, so the HMIS
+// vendor's key can be rotated without touching the older webhooks.
+router.post("/v1/events", verifyWebhookSecret("HMIS_INBOUND_SECRET"), receiveHmisEvent);
 
 // Public health probe (uptime monitors) — must stay unauthenticated.
 router.get("/health", getHmisHealth);
@@ -96,6 +102,10 @@ router.post("/sync/:logId/retry", retrySyncLog);
 // Webhook management
 router.get("/webhook-logs", getWebhookLogs);
 router.post("/webhooks/:webhookId/retry", retryWebhookDelivery);
+
+// OPD Phase 1 inbound events — staff view of what the HMIS has sent
+router.get("/inbound-events", listInboundEvents);
+router.get("/inbound-events/:id", getInboundEvent);
 
 // ============================================================================
 // Phase 9 — Sync hardening

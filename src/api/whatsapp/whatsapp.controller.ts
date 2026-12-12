@@ -76,6 +76,13 @@ export async function sendGoBuzzMessage(payload: any) {
 }
 
 export const sendWhatsAppMessage = async (req: Request, res: Response) => {
+  // Anonymous (old website build): the 'received' acknowledgement is now sent by
+  // POST /appointments from the saved row. Answer OK without sending, so an
+  // anonymous caller can no longer pick the recipient or the text.
+  if (!req.user) {
+    res.status(200).json({ message: 'Acknowledgement is sent by the server when the booking is saved' });
+    return;
+  }
   console.log('req.body:', req.body);
   const { doctorName, time, date, patientPhoneNumber, doctorPhoneNumber, status, requestVia, prefix } = req.body;
   let patientName = req.body.patientName;
@@ -580,6 +587,12 @@ export const sendAppointmentReminders = async (req: Request, res: Response) => {
 };
 
 export const sendWhatsAppChatbot = async (req: Request, res: Response) => {
+  // Anonymous (old website chatbot): sent by the server now — POST /appointments
+  // for bookings, /email/send-email-lab for doorstep requests.
+  if (!req.user) {
+    res.status(200).json({ message: 'Acknowledgement is sent by the server when the request is saved' });
+    return;
+  }
   try {
     const { patientName, service, patientPhoneNumber } = req.body;
     const url = process.env.WHATSAPP_API_URL;

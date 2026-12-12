@@ -2,9 +2,15 @@ import { Router } from 'express';
 
 import { createDoctor, getDoctors, getDoctorById, updateDoctor, updateDoctorUserId, deleteDoctor, getDoctorAvailability, getBookedSlots, addBookedSlot, addUnavailableDates, getUnavailableDates, getAvailableDoctors, getAvailableDoctorsCount, getUnavailableSlots, markDatesAsAvailable,addUnavailableSlots, cancelBookedSlot, getUnavailableSlotsByDate, updateBookedSlot , getFutureBookedSlots, addExtraSlot, getExtraSlots, getFutureBookedSlotsBoth, getDoctorDetails, getDoctorDetailsPaged, getDoctorByUserId, updateRoomNo, addUnavailableDatesBulk, getBulkFutureBookedSlots, getAllDoctorWithDepartment, getFourDoctors, getDoctorsWithDeActive, getAllDeActiveDoctors, uploadDoctorSignature, deactivateDoctor, activateDoctor} from './doctor.controller';
 import {authenticateToken} from './../../middleware/middleware'
+import { optionalAuth } from '../../middleware/optional-auth';
+import { publicDoctorView } from '../../middleware/public-doctor-view';
 import { get } from 'http';
 import { getDoctorChangeLog } from './doctor-change-log';
 const router = Router();
+
+// Public doctor reads (website/chatbot): anonymous callers get no phone/email/KMC
+// and only future booked slots; staff (token) get everything.
+const publicView = [optionalAuth, publicDoctorView];
 
 // Doctor Updates page — who changed which doctor, and when. Must stay above '/:id'.
 router.get('/change-log', authenticateToken, getDoctorChangeLog);
@@ -13,10 +19,10 @@ router.get('/change-log', authenticateToken, getDoctorChangeLog);
 
 // Define routes for doctors
 router.post('/',authenticateToken, createDoctor);  // Changed from '/doctors' to '/'
-router.get('/active-doctors', getDoctors); // New endpoint for active doctors
-router.get('/', getDoctorsWithDeActive);  
-router.get('/inactive-doctors', getAllDeActiveDoctors)
-router.get('/top-doctors', getFourDoctors);
+router.get('/active-doctors', ...publicView, getDoctors); // New endpoint for active doctors
+router.get('/', ...publicView, getDoctorsWithDeActive);  
+router.get('/inactive-doctors', ...publicView, getAllDeActiveDoctors)
+router.get('/top-doctors', ...publicView, getFourDoctors);
 router.get('/get-doctor-details',authenticateToken,getDoctorDetails)
 router.get('/get-doctor-details-paged',authenticateToken,getDoctorDetailsPaged)
 router.get('/availability',getDoctorAvailability);
@@ -28,7 +34,7 @@ router.post('/add-unavailable-dates', authenticateToken, addUnavailableDatesBulk
 router.get('/unavailable-dates', getUnavailableDates); // New endpoint for getting unavailable dates
 router.get('/:id/unavailableSlots', getUnavailableSlots);
 router.get('/unavailableSlotsbyDate/:docId/:date', getUnavailableSlotsByDate);
-router.get('/docbydept', getAllDoctorWithDepartment)
+router.get('/docbydept', ...publicView, getAllDoctorWithDepartment)
 router.post('/mark-complete', authenticateToken, updateBookedSlot);
 router.get('/futureBookedSlots', getFutureBookedSlotsBoth);
 router.get('/futureslotsForSlotDuration',getFutureBookedSlots);
@@ -39,7 +45,7 @@ router.get('/get-doctor-by-userId/:userId', authenticateToken, getDoctorByUserId
 // POST: Add unavailable slots for a specific doctor
 router.post('/unavailableSlots', authenticateToken, addUnavailableSlots);// New endpoint for getting unavailable slots
 router.patch('/:doctorId/mark-available', authenticateToken, markDatesAsAvailable);
-router.get('/:id', async (req, res) => {
+router.get('/:id', ...publicView, async (req, res) => {
   await getDoctorById(req, res);  // Awaiting to ensure proper response flow
 });
 router.patch('/:id/user-id', authenticateToken, updateDoctorUserId);

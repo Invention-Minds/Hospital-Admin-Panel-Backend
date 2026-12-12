@@ -1241,6 +1241,12 @@ model OPDAssessment {
   // legacy free-text columns above when noteTemplateId is set.
   noteTemplateId  String?
   templatedValues String? @db.LongText
+
+  // Follow-up / Review chosen at the end of the note: '5 days' | '1 week' |
+  // '1 month' | '3 months' | custom text. Null = no follow-up.
+  followUp     String? @db.VarChar(100)
+  // Vaccines given at this visit: JSON array of { vaccine, givenOn: 'YYYY-MM-DD' }.
+  vaccinations String? @db.Text
 }
 
 model ERAssessment {
@@ -2949,6 +2955,54 @@ model HmisConflict {
   @@index([module])
   @@index([entityType, entityId])
   @@index([detectedAt])
+}
+
+// ============================================================================
+// HMIS INBOUND EVENTS — OPD Phase 1 push from the hospital HMIS
+//
+// One row per event the HMIS POSTs to /api/hmis-sync/v1/events. Kept apart
+// from HmisAuditLog on purpose: that table holds OUR outbound pushes and its
+// retry/dead-letter jobs pick up every status='failed' row, which must never
+// include events the HMIS sent us.
+//
+// eventId is unique so a re-sent event is detected by the database, not by a
+// payload text search. A REJECTED row is overwritten when the HMIS re-sends the
+// corrected event under the same eventId. sequenceNo + (recordType, recordKey)
+// lets a late-arriving older change be flagged STALE instead of applied.
+// ============================================================================
+model HmisInboundEvent {
+  id Int @id @default(autoincrement())
+
+  eventId    String?   @unique @db.VarChar(191) // null only when the HMIS omitted it (REJECTED)
+  eventType  String?   @db.VarChar(64)
+  eventTime  DateTime?
+  sequenceNo BigInt?
+
+  // The record this event changes, e.g. ('PATIENT', prn), ('VISIT', visitNo),
+  // ('BILL', billNo), ('LAB_ORDER_LINE', orderLineId), ('DOCTOR', doctorCode).
+  recordType String? @db.VarChar(32)
+  recordKey  String? @db.VarChar(191)
+
+  prn     String? @db.VarChar(64)
+  visitNo String? @db.VarChar(64)
+
+  status   String  @db.VarChar(16) // ACCEPTED | REJECTED | STALE | PROCESSED
+  errors   String? @db.Text // JSON string[] — why it was rejected
+  warnings String? @db.Text // JSON string[] — accepted, but worth a look
+  payload  String  @db.LongText // the event exactly as received (JSON)
+
+  duplicateCount  Int       @default(0)
+  lastDuplicateAt DateTime?
+
+  receivedAt DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([eventType])
+  @@index([status])
+  @@index([prn])
+  @@index([visitNo])
+  @@index([recordType, recordKey, sequenceNo])
+  @@index([receivedAt])
 }
 
 model InvestigationResult {

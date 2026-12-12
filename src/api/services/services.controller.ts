@@ -16,11 +16,53 @@ import {
 
 const repository = new ServiceRepository();
 import prisma from '../../service/prisma-client';
+import {
+  isStaffRequest,
+  allowPublicIp,
+  allowPublicHit,
+  cleanPersonName,
+  cleanLabel,
+  cleanIndianMobile,
+} from '../../service/public-messaging';
 
 
 // Create Service
 export const createService = async (req: Request, res: Response) => {
   try {
+    // Anonymous = website health-check package form. Only the form's own fields
+    // are accepted (the rest of the body used to go straight into the row), the
+    // request is always 'pending', and the names are reduced to plain text
+    // because they are echoed in the patient's WhatsApp below.
+    let skipPublicAck = false;
+    if (!isStaffRequest(req)) {
+      if (!allowPublicIp(req, 'package-booking', 10)) {
+        res.status(429).json({ error: 'Too many requests. Please call the hospital to book.' });
+        return;
+      }
+      const b = req.body ?? {};
+      const firstName = cleanPersonName(b.firstName);
+      const packageName = cleanLabel(b.packageName);
+      if (!firstName || !packageName || !b.phoneNumber || !b.appointmentDate) {
+        res.status(400).json({ error: 'Name, phone, package and date are required' });
+        return;
+      }
+      req.body = {
+        firstName,
+        lastName: cleanPersonName(b.lastName),
+        phoneNumber: String(b.phoneNumber).replace(/[^\d+]/g, '').slice(0, 15),
+        email: typeof b.email === 'string' ? b.email.trim().slice(0, 120) : null,
+        appointmentDate: String(b.appointmentDate).slice(0, 10),
+        appointmentTime: typeof b.appointmentTime === 'string' ? b.appointmentTime.slice(0, 20) : undefined,
+        packageId: b.packageId,
+        packageName,
+        requestVia: 'Online',
+        appointmentStatus: 'pending',
+        repeatChecked: false,
+      };
+      // Still record the request; just don't message a phone more than 3 times a day.
+      const ackPhone = cleanIndianMobile(req.body.phoneNumber);
+      skipPublicAck = !ackPhone || !allowPublicHit(`ack:phone:${ackPhone}`, 3, 24 * 60 * 60 * 1000);
+    }
     const {
       repeatChecked,
       daysInterval,
@@ -73,6 +115,7 @@ export const createService = async (req: Request, res: Response) => {
     }
 
     res.status(201).json(newService);
+    if (skipPublicAck) return;
     try {
       const { firstName, lastName, packageName, phoneNumber, appointmentDate, appointmentTime, appointmentStatus, requestVia } = newService;
       let payload = {};

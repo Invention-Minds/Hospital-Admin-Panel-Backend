@@ -25,11 +25,11 @@ const router = Router();
 // Define routes for Service management
 
 // CRUD routes
-router.post('/', createService); // Create a new service
+router.post('/', authenticateToken, createService); // Create a new service — staff only (admin panel; no website caller)
 router.get('/', authenticateToken, getServices);
 router.get('/packages', getPackages)
 router.get('/available-slots', getAvailableSlots);
-router.post('/new',createNewService);
+router.post('/new', authenticateToken, createNewService);
 router.get('/today-services', authenticateToken, getTodayConfirmedServices)
 router.get('/appts-by-serviceId', authenticateToken, getAppointmentByServiceId);// Fetch all services
 router.post('/get-details-by-prn', authenticateToken, getDetailsByPRN)

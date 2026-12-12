@@ -8,6 +8,7 @@ import {
   SecurityError, createCaptcha, isValidDownloadGrant, maskEmail, sendEmailOtp, signDownloadGrant,
   signDownloadTicket, verifyCaptcha, verifyEmailOtp,
 } from '../../service/account-security.service';
+import { DOCTOR_PAUSE_REASON, skipsDownloadVerification } from './doctor-download-pause';
 
 // Download gate:
 //   1. email OTP → grant valid 60 min (X-Download-Grant)
@@ -96,12 +97,15 @@ router.get('/captcha', async (req: Request, res: Response) => {
 router.post('/authorize', async (req: Request, res: Response) => {
   try {
     const userId = req.user!.id;
-    if (!isValidDownloadGrant(req.headers['x-download-grant'], userId)) {
+    // Doctors: no OTP / reason until DOCTOR_DOWNLOAD_PAUSE_UNTIL; still logged below.
+    const paused = await skipsDownloadVerification(userId);
+    if (!paused && !isValidDownloadGrant(req.headers['x-download-grant'], userId)) {
       throw new SecurityError(428, 'Email OTP verification is required to download.');
     }
-    if (DOWNLOAD_CAPTCHA_ENABLED) verifyCaptcha(req.body?.captchaId, req.body?.captchaAnswer, userId);
+    if (DOWNLOAD_CAPTCHA_ENABLED && !paused) verifyCaptcha(req.body?.captchaId, req.body?.captchaAnswer, userId);
 
-    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+    const typed = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+    const reason = paused && typed.length < MIN_REASON ? DOCTOR_PAUSE_REASON : typed;
     if (reason.length < MIN_REASON) throw new SecurityError(400, `Please enter a reason (at least ${MIN_REASON} characters).`);
     const label = typeof req.body?.label === 'string' ? req.body.label.trim().slice(0, 191) : '';
     const page = typeof req.body?.page === 'string' ? req.body.page.slice(0, 191) : null;

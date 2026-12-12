@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import prisma from '../../service/prisma-client';
+import { patientPayload } from '../_shared/patient-contact';
 
 // Phase 9.23 — Patient Timeline.
 //
@@ -400,8 +401,9 @@ export const getPatientTimeline = async (req: Request, res: Response): Promise<v
     res.status(200).json({
       data: filtered,
       counts,
+      // Doctors get the header without the mobile number (scopePatientContact).
       patient: patient
-        ? { prn: patient.prn, name: patient.name, age: patient.age, gender: patient.gender, bloodGroup: patient.bloodGroup, mobileNo: patient.mobileNo, knownAllergies: patient.knownAllergies }
+        ? patientPayload(res, { prn: patient.prn, name: patient.name, age: patient.age, gender: patient.gender, bloodGroup: patient.bloodGroup, mobileNo: patient.mobileNo, knownAllergies: patient.knownAllergies })
         : null,
     });
   } catch (error) {

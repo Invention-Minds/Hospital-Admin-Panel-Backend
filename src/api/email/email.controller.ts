@@ -4,7 +4,13 @@ import nodemailer from 'nodemailer';
 import * as dotenv from 'dotenv';
 import qs from 'qs';
 import multer from 'multer';
-import fs from 'fs';
+import {
+  allowPublicIp,
+  sendPublicDoorstepAck,
+  websiteEmailRecipients,
+  websiteLeadWhatsappNumbers,
+} from '../../service/public-messaging';
+import { sniffFileType, safeStem, EXT_FOR_TYPE } from '../../service/upload-safety';
 dotenv.config();
 
 
@@ -22,6 +28,9 @@ const transporter = nodemailer.createTransport({
   }
 
 });
+
+// The lead notifications the public website sends (to hospital inboxes only).
+const WEBSITE_EMAIL_STATUSES = ['frontoffice', 'frontofficechatbot', 'Call Back Request'];
 
 // Helper function to generate email content based on status
 const generateEmailContent = (status: string, appointmentDetails: any, recipientType: string) => {
@@ -65,8 +74,23 @@ const generateEmailContent = (status: string, appointmentDetails: any, recipient
 // Controller function to send email
 export const sendEmail = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { to, status, appointmentDetails, recipientType, whatsappNumber } = req.body;
+    let { to, status, appointmentDetails, recipientType, whatsappNumber } = req.body;
     // console.log(to, status, appointmentDetails, recipientType)
+
+    // Anonymous = public website. It may only notify the hospital's own inboxes
+    // about a new lead — never mail a patient or pick the recipient.
+    if (!req.user) {
+      if (!WEBSITE_EMAIL_STATUSES.includes(status)) {
+        res.status(401).json({ message: 'Unauthorized' });
+        return;
+      }
+      if (!allowPublicIp(req, 'website-email', 20)) {
+        res.status(429).json({ message: 'Too many requests. Please try again later.' });
+        return;
+      }
+      to = websiteEmailRecipients(to);
+      whatsappNumber = undefined;
+    }
 
     // Validation to ensure all required fields are provided
     if (!to || !status || !appointmentDetails) {
@@ -190,7 +214,19 @@ export const sendMailtoLab = async (req: Request, res: Response): Promise<void> 
     // console.log(name, contact, address, file)
     if (!name || !contact || !address || !file) {
       res.status(400).json({ success: false, message: 'Missing required fields' });
+      return;
     }
+    if (!req.user && !allowPublicIp(req, 'doorstep-email', 10)) {
+      res.status(429).json({ success: false, message: 'Too many requests. Please try again later.' });
+      return;
+    }
+    // In memory (the route checks the bytes are a PDF/image); the stored name is
+    // rebuilt from the detected type, never the client's file name.
+    const detected = sniffFileType(file.buffer);
+    const attachment = {
+      filename: `${safeStem(file.originalname, 'prescription')}${detected ? EXT_FOR_TYPE[detected] : ''}`,
+      content: file.buffer,
+    };
     if (service === 'Blood Sample Collection') {
       const mailOptions = {
         from: process.env.SMTP_USER,
@@ -201,15 +237,9 @@ export const sendMailtoLab = async (req: Request, res: Response): Promise<void> 
                 Contact: ${contact}
                 Address: ${address}
             `,
-        attachments: [
-          {
-            filename: file!.originalname,
-            path: file!.path
-          }
-        ]
+        attachments: [attachment]
       }
       const info = await transporter.sendMail(mailOptions);
-      fs.unlinkSync(file!.path);
     } else {
       const mailOptions = {
         from: process.env.SMTP_USER,
@@ -220,20 +250,16 @@ export const sendMailtoLab = async (req: Request, res: Response): Promise<void> 
                 Contact: ${contact}
                 Address: ${address}
             `,
-        attachments: [
-          {
-            filename: file!.originalname,
-            path: file!.path
-          }
-        ]
+        attachments: [attachment]
       }
       const info = await transporter.sendMail(mailOptions);
-      fs.unlinkSync(file!.path);
     }
 
 
 
     res.status(200).json({ message: 'Email sent successfully' });
+    // The chatbot used to send this itself via /whatsapp/send-receive-message + /sms/sms-chatbot.
+    if (!req.user) void sendPublicDoorstepAck(contact, name, service);
 
 
 
@@ -394,6 +420,10 @@ export const sendEmailForApprover = async (req: Request, res: Response) => {
 export const sendPackageMail = async (req: Request, res: Response): Promise<void> => {
   try {
     const { packageName, firstName, lastName, phoneNumber, appointmentDate, email } = req.body;
+    if (!req.user && !allowPublicIp(req, 'website-email', 20)) {
+      res.status(429).json({ message: 'Too many requests. Please try again later.' });
+      return;
+    }
 
     // const to = ['patientservices@rashtrotthanahospital.com', 'frontoffice@rashtrotthanahospital.com']
     const to = ['patientservices@rashtrotthanahospital.com', 'frontoffice@rashtrotthanahospital.com']
@@ -431,10 +461,18 @@ export const sendPackageMail = async (req: Request, res: Response): Promise<void
 
 export const sendServiceEmail = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { to, appointmentDetails } = req.body;
+    let { to, appointmentDetails } = req.body;
     if (!to || !appointmentDetails) {
       res.status(400).json({ message: 'Missing required fields' });
       return;
+    }
+    if (!req.user) {
+      // Website service/speciality forms — hospital inboxes only.
+      if (!allowPublicIp(req, 'website-email', 20)) {
+        res.status(429).json({ message: 'Too many requests. Please try again later.' });
+        return;
+      }
+      to = websiteEmailRecipients(to);
     }
 
     const emailContenttoFrontOffice = {
@@ -472,7 +510,17 @@ export const sendServiceEmail = async (req: Request, res: Response): Promise<voi
 export const conditionalEmail = async (req: Request, res: Response): Promise<void> => {
 
   try {
-    const { to, appointmentDetails, status, whatsappNumber } = req.body;
+    let { to, appointmentDetails, status, whatsappNumber } = req.body;
+    if (!req.user) {
+      // Website page forms — hospital inboxes only; the WhatsApp lead alert only
+      // to staff numbers listed in WEBSITE_LEAD_WHATSAPP_NUMBERS.
+      if (!allowPublicIp(req, 'website-email', 20)) {
+        res.status(429).json({ message: 'Too many requests. Please try again later.' });
+        return;
+      }
+      to = websiteEmailRecipients(to);
+      whatsappNumber = websiteLeadWhatsappNumbers(whatsappNumber);
+    }
 
     var emailContent
 
@@ -605,6 +653,7 @@ export const conditionalEmail = async (req: Request, res: Response): Promise<voi
 
     else {
       res.status(404).json({ message: 'Invalid Page Name' });
+      return;
     }
 
 
@@ -616,9 +665,10 @@ export const conditionalEmail = async (req: Request, res: Response): Promise<voi
     };
 
     const info = await transporter.sendMail(mailOptions);
-    if (emailContent) {
+    const leadNumbers = Array.isArray(whatsappNumber) ? whatsappNumber : whatsappNumber ? [whatsappNumber] : [];
+    if (emailContent && leadNumbers.length) {
       console.log(emailContent.subject, emailContent.text)
-      await sendWhatsappTemplate(whatsappNumber, emailContent.subject, emailContent.text);
+      await sendWhatsappTemplate(leadNumbers, emailContent.subject, emailContent.text);
     }
 
     res.status(200).json({ message: 'Email sent successfully', info });

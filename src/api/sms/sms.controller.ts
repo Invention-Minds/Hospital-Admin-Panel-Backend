@@ -1,6 +1,14 @@
 import { Request, Response } from 'express';
 import * as dotenv from 'dotenv';
 import axios from 'axios';
+import {
+    allowPublicHit,
+    allowPublicIp,
+    cleanIndianMobile,
+    cleanLabel,
+    cleanPersonName,
+    isOtpCode,
+} from '../../service/public-messaging';
 
 
 dotenv.config();
@@ -12,6 +20,12 @@ function formatDateYear(date: Date): string {
     return `${day}-${month}-${year}`;
 }
 export const sendSMS = async (req: Request, res: Response): Promise<void> => {
+    // Anonymous (old website build): the 'received' SMS is now sent by
+    // POST /appointments from the saved row. Answer OK without sending.
+    if (!req.user) {
+        res.status(200).json({ message: 'Acknowledgement is sent by the server when the booking is saved' });
+        return;
+    }
     try {
         const { patientName, doctorName, time, date, patientPhoneNumber, doctorPhoneNumber, status, prefix } = req.body;
 
@@ -125,7 +139,28 @@ export const sendSMSChatbot = async (req: Request, res: Response): Promise<void>
     try {
 
         const responses = []
-        const { patientName, otp, service, patientPhoneNumber } = req.body;
+        let { patientName, otp, service, patientPhoneNumber } = req.body;
+        if (!req.user) {
+            // Website chatbot / call-back form. The "request received" SMS is sent by
+            // the server when the request is saved, so only the OTP SMS is sent here —
+            // and only a real code to a real mobile, with plain-text name/service.
+            if (!otp) {
+                res.status(200).json({ message: 'Acknowledgement is sent by the server when the request is saved' });
+                return;
+            }
+            const phone = cleanIndianMobile(patientPhoneNumber);
+            if (!phone || !isOtpCode(otp)) {
+                res.status(400).json({ error: 'Invalid phone number or OTP' });
+                return;
+            }
+            if (!allowPublicIp(req, 'otp-sms', 20) || !allowPublicHit(`otp:phone:${phone}`, 5, 60 * 60 * 1000)) {
+                res.status(429).json({ error: 'Too many OTP requests. Please try again later.' });
+                return;
+            }
+            patientPhoneNumber = phone;
+            patientName = cleanPersonName(patientName) || 'Patient';
+            service = cleanLabel(service, 40) || 'Hospital';
+        }
         if (otp) {
             let patient_message = `Dear ${patientName}, ${otp} is your One Time Password from Rashtrotthana Hospital for ${service} service. Expires in 2 mins. Please do not share this OTP with anyone.`;
 
@@ -266,9 +301,13 @@ export const sendSMSforRadiology = async (req: Request, res: Response): Promise<
 
 export const sendOtpSmsNettyfish = async (req: Request, res: Response): Promise<void> => {
     try {
-      const { patientName, otp, service, patientPhoneNumber } = req.body;
-  
-      if (!patientPhoneNumber || !otp || !service || !patientName) {
+      const { otp } = req.body;
+      // Public OTP send: only a real code to a real mobile, with plain-text name/service.
+      const patientPhoneNumber = cleanIndianMobile(req.body.patientPhoneNumber);
+      const patientName = cleanPersonName(req.body.patientName);
+      const service = cleanLabel(req.body.service, 40);
+
+      if (!patientPhoneNumber || !isOtpCode(otp) || !service || !patientName) {
         res.status(400).json({ error: 'Missing required fields' });
         return;
       }

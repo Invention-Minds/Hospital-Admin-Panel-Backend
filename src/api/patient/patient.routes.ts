@@ -5,6 +5,7 @@ import { getPatientTimeline } from './patient-timeline.controller';
 import { importPatientsCsv } from './patient-import.controller';
 import { authenticateToken } from '../../middleware/middleware';
 import { requireRole } from '../../middleware/require-role';
+import { blockDoctors, scopePatientContact } from '../_shared/patient-contact';
 
 const router = Router();
 const patientController = new PatientController();
@@ -44,22 +45,26 @@ const uploadCsv: RequestHandler = (req, res, next) => {
 // Phase 2.5 — every patient endpoint now requires a valid JWT. The create
 // endpoint was previously open which allowed any caller to write to
 // PatientDetails; closing it before staging.
-router.post('/', authenticateToken, (req, res) => patientController.createPatient(req, res));
-router.post('/get-details-by-prn', authenticateToken, (req, res) => patientController.getDetailsByPRN(req, res));
+//
+// Doctors: reads keep working but phone/email/address/next-of-kin are removed
+// (scopePatientContact); registration, edits and phone lookups are refused
+// (blockDoctors). See _shared/patient-contact.ts.
+router.post('/', authenticateToken, blockDoctors, (req, res) => patientController.createPatient(req, res));
+router.post('/get-details-by-prn', authenticateToken, scopePatientContact, (req, res) => patientController.getDetailsByPRN(req, res));
 // Bulk CSV import (multipart/form-data, field name 'file'). Existing PRNs are
 // skipped; only new patients are inserted.
-router.post('/import-csv', authenticateToken, uploadCsv, importPatientsCsv);
+router.post('/import-csv', authenticateToken, blockDoctors, uploadCsv, importPatientsCsv);
 // Phase 9.23 — unified patient timeline. MUST be before /:prn and /:id.
-router.get('/timeline/:prn', authenticateToken, getPatientTimeline);
+router.get('/timeline/:prn', authenticateToken, scopePatientContact, getPatientTimeline);
 // As-you-type PRN search for booking forms — must come before /:id catch-all.
-router.get('/search', authenticateToken, (req, res) => patientController.searchPatients(req, res));
+router.get('/search', authenticateToken, scopePatientContact, (req, res) => patientController.searchPatients(req, res));
 // Phase 1 — duplicate-check by phone, must come before /:id catch-all.
-router.get('/by-phone/:phone', authenticateToken, (req, res) => patientController.getPatientByPhone(req, res));
-router.put('/:prn', authenticateToken, (req, res) => patientController.updatePatientByPRN(req, res));
-router.get('/:id', authenticateToken, (req, res) => patientController.getPatient(req, res));
-router.put('/:id', authenticateToken, (req, res) => patientController.updatePatient(req, res));
+router.get('/by-phone/:phone', authenticateToken, blockDoctors, (req, res) => patientController.getPatientByPhone(req, res));
+router.put('/:prn', authenticateToken, blockDoctors, (req, res) => patientController.updatePatientByPRN(req, res));
+router.get('/:id', authenticateToken, scopePatientContact, (req, res) => patientController.getPatient(req, res));
+router.put('/:id', authenticateToken, blockDoctors, (req, res) => patientController.updatePatient(req, res));
 // Hard delete of a patient record — admin only (was open to every role).
 router.delete('/:id', authenticateToken, requireRole({ roles: ['admin'] }), (req, res) => patientController.deletePatient(req, res));
-router.get('/', authenticateToken, (req, res) => patientController.getPatients(req, res));
+router.get('/', authenticateToken, scopePatientContact, (req, res) => patientController.getPatients(req, res));
 
 export default router;

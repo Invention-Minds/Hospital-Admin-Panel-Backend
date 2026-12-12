@@ -29,13 +29,16 @@ import {
 } from './services.controller';
 import {scheduleServiceCompletion} from './services.schedular';
 import { authenticateToken } from './../../middleware/middleware';
+import { optionalAuth } from '../../middleware/optional-auth';
 
 const router = Router();
 
 // Define routes for Service management
 
 // CRUD routes
-router.post('/', createService); // Create a new service — public: Rashtrotthana website booking
+// Public: Rashtrotthana website package booking. optionalAuth lets staff keep the
+// full form; anonymous callers are limited inside createService.
+router.post('/', optionalAuth, createService);
 router.get('/', authenticateToken, getServices);
 router.get('/packages', getPackages);
 router.post('/packages', authenticateToken, createPackage);
