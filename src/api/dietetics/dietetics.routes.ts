@@ -4,6 +4,7 @@ import { requireClinicalActor } from '../../middleware/audit-guard';
 import { requireRole } from '../../middleware/require-role';
 import { rateLimit } from '../../middleware/rate-limit';
 import { NURSE_SUBTYPES, NURSING_SUPERINTENDENT } from '../_shared/nursing-roles';
+import { getClinicalNotesForAdmission } from './clinical-notes.controller';
 
 import {
   listMealTimeSlots, upsertMealTimeSlot, listAdmissionDepartments,
@@ -178,6 +179,8 @@ router.post('/census/:id/acknowledge', authenticateToken, dietary, requireClinic
 // ─── Clinical nutrition (screening forms, notes, rounds) ────────────
 router.get('/rounds', authenticateToken, getRoundsList);
 router.get('/nutrition/admission/:admissionId', authenticateToken, getNutritionForAdmission);
+// Doctors' IPD progress + OPD notes, read-only, for the dietitian.
+router.get('/nutrition/admission/:admissionId/clinical-notes', authenticateToken, dietitian, getClinicalNotesForAdmission);
 router.post('/nutrition/assessments', authenticateToken, dietitian, requireClinicalActor, createAssessment);
 router.post('/nutrition/notes', authenticateToken, dietitian, requireClinicalActor, createNote);
 

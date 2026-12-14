@@ -18,6 +18,7 @@ import {
   sendMyNotes,
   getMyEstimates,
   signMyPrescription,
+  updateMyPrescription,
 } from './doctor-opd-mobile.controller';
 import { authenticateToken } from '../../middleware/middleware';
 import { requireDoctor } from '../../middleware/require-doctor';
@@ -38,6 +39,7 @@ router.post('/my-queue/:appointmentId/finish', authenticateToken, requireDoctor,
 router.put('/my-queue/:appointmentId/assessment', authenticateToken, requireDoctor, requireClinicalActor, saveMyAssessment);
 router.post('/my-queue/:appointmentId/send-notes', authenticateToken, requireDoctor, requireClinicalActor, sendMyNotes);
 router.post('/my-queue/:appointmentId/prescription', authenticateToken, requireDoctor, requireClinicalActor, signMyPrescription);
+router.put('/my-queue/:appointmentId/prescription/:prescriptionId', authenticateToken, requireDoctor, requireClinicalActor, updateMyPrescription);
 
 router.post('/', authenticateToken, requireClinicalActor, createOpdAssessment);
 // Follow-up chosen on each appointment's OPD note (Today's list label). Before /:id.

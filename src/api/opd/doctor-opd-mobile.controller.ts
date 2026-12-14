@@ -6,10 +6,14 @@ import { auditLog } from '../../service/app-audit';
 import { notifyConsultationStarted } from '../appointments/appointment.controller';
 import { clearPriorityFor, getPriorityFor } from '../priority/priority.controller';
 import { snapshotTemplateFields } from '../note-template/note-template.controller';
-import { buildRecordFile } from '../../service/record-builder.service';
+import { renderVisitSummaryForAppointment, VisitSummaryError } from '../../service/record-builder.service';
+import { savePrivateFile } from '../../service/record-access.service';
 import { uploadMediaToGoBuzz, sendDocumentTemplate, formatGoBuzzPhone } from '../../service/gobuzz-document';
-import { generatePrescriptionId } from '../prescription/prescription.controller';
+import { generatePrescriptionId, isPrescriber } from '../prescription/prescription.controller';
 import { syncPrescriptionToHmis } from '../prescription/prescription-sync';
+import { formatGoBuzzNumber, sendGoBuzzMessage } from '../whatsapp/whatsapp.controller';
+import { mapOpdFormToColumns } from './opd.controller';
+import { appBodyToForm, followUpOnNoteSave, followUpOnStart, legacyNoteSections, shapeAssessment, templateChoice, type AppNoteBody } from './opd-mobile-note';
 
 // Doctor mobile app — the logged-in doctor's OPD day. Separate from the web
 // endpoints (which stay unchanged): the queue is scoped server-side to the
@@ -63,6 +67,7 @@ const APPOINTMENT_SELECT = {
   type: true,
   patientType: true,
   isfollowup: true,
+  prefix: true,
   checkedInTime: true,
   checkedOut: true,
   checkedOutTime: true,
@@ -134,8 +139,12 @@ export const getMyOpdQueue = async (req: Request, res: Response): Promise<void> 
     const prns = [...new Set(appts.map((a) => a.prnNumber).filter((p): p is number => p != null).map(String))];
     const startOfToday = moment.tz(today, TZ).toDate();
 
-    const [notes, results, allergies] = await Promise.all([
-      // The doctor's OPD note for today's visit (DoctorNote: one per PRN per date).
+    const [assessments, notes, results, allergies] = await Promise.all([
+      // The visit's OPD note: the web's OPDAssessment (per appointment)…
+      ids.length
+        ? prisma.oPDAssessment.findMany({ where: { appointmentId: { in: ids } }, select: { id: true, appointmentId: true }, orderBy: { id: 'desc' } })
+        : [],
+      // …or a DoctorNote saved by an earlier app version (one per PRN per date).
       prns.length
         ? prisma.doctorNote.findMany({ where: { prn: { in: prns.map(Number) }, date: today }, select: { id: true, prn: true }, orderBy: { id: 'desc' } })
         : [],
@@ -150,6 +159,8 @@ export const getMyOpdQueue = async (req: Request, res: Response): Promise<void> 
 
     const noteByPrn = new Map<number, number>();
     for (const n of notes) if (!noteByPrn.has(n.prn)) noteByPrn.set(n.prn, n.id);
+    const assessmentByAppt = new Map<number, number>();
+    for (const a of assessments) if (a.appointmentId != null && !assessmentByAppt.has(a.appointmentId)) assessmentByAppt.set(a.appointmentId, a.id);
 
     const data = appts
       .map((a) => {
@@ -169,7 +180,7 @@ export const getMyOpdQueue = async (req: Request, res: Response): Promise<void> 
           startedAt: a.checkedOutTime,
           finishedAt: a.endConsultationTime,
           priority: pr && pr.priority !== 'normal' ? { level: pr.priority, reason: pr.reason ?? null } : null,
-          assessmentId: a.prnNumber != null ? noteByPrn.get(a.prnNumber) ?? null : null,
+          assessmentId: assessmentByAppt.get(a.id) ?? (a.prnNumber != null ? noteByPrn.get(a.prnNumber) ?? null : null),
           resultsToday: res.length,
           criticalToday: res.some((r) => r.criticalFlag),
           allergies: prn ? allergies.filter((x) => x.prn === prn).map((x) => x.genericName) : [],
@@ -193,6 +204,57 @@ export const getMyOpdQueue = async (req: Request, res: Response): Promise<void> 
     res.status(500).json({ error: 'Failed to load your OPD queue' });
   }
 };
+
+type FollowUpTarget = { id: number; prnNumber: number | null; patientName: string; phoneNumber: string | null; prefix: string | null; doctorName: string | null };
+
+/**
+ * Mark the visit as a follow-up and, when `send`, WhatsApp the "free follow-up
+ * within 7 working days" message (followup_appt_remainder, as the web sends).
+ * Recipient = registered patient number, else the booking number. A failed
+ * send is logged, never thrown: it must not block starting or saving.
+ */
+async function markFollowUp(req: Request, appt: FollowUpTarget, doctorName: string | null, send: boolean): Promise<{ sent: boolean }> {
+  await prisma.appointment.update({ where: { id: appt.id }, data: { isfollowup: true, isFollowupTime: new Date() } });
+  if (!send) return { sent: false };
+  try {
+    const pd = appt.prnNumber != null ? await prisma.patientDetails.findUnique({ where: { prn: appt.prnNumber }, select: { mobileNo: true } }) : null;
+    const phone = [pd?.mobileNo, appt.phoneNumber].map((p) => (p ?? '').trim()).find(Boolean);
+    if (!phone) {
+      console.warn(`[opd:mobile-followup] appointment ${appt.id}: no phone number, message not sent`);
+      return { sent: false };
+    }
+    const response = await sendGoBuzzMessage({
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: formatGoBuzzNumber(phone),
+      type: 'template',
+      template: {
+        name: 'followup_appt_remainder',
+        language: { code: 'en' },
+        components: [{
+          type: 'body',
+          parameters: [
+            { type: 'text', text: `${appt.prefix ?? ''} ${appt.patientName}`.trim() },
+            { type: 'text', text: doctorName ?? appt.doctorName ?? 'your doctor' },
+          ],
+        }],
+      },
+    });
+    const messageId = response.data?.messages?.[0]?.id;
+    if (!messageId) {
+      console.error(`[opd:mobile-followup] appointment ${appt.id}: unexpected GoBuzz response`, JSON.stringify(response.data));
+      return { sent: false };
+    }
+    await auditLog(req, {
+      module: 'opd', action: 'WHATSAPP_SENT', entityType: 'Appointment', entityId: appt.id,
+      payload: { kind: 'free-followup', sentTo: `******${phone.replace(/\D/g, '').slice(-4)}`, messageId, via: 'mobile' },
+    });
+    return { sent: true };
+  } catch (e) {
+    console.error(`[opd:mobile-followup] appointment ${appt.id}: send failed`, (e as { response?: { data?: unknown } })?.response?.data ?? e);
+    return { sent: false };
+  }
+}
 
 /** POST /api/opd/my-queue/:appointmentId/start — closes any other open consultation of this doctor, then starts this one. */
 export const startMyConsultation = async (req: Request, res: Response): Promise<void> => {
@@ -220,6 +282,11 @@ export const startMyConsultation = async (req: Request, res: Response): Promise<
       where: { id: appt.id },
       data: { checkedOut: true, checkedOutTime: now, ...(waited != null ? { waitingTime: String(waited) } : {}) },
     });
+
+    // Same as the web's Start: a new patient's visit is marked for follow-up and
+    // gets the free follow-up message.
+    const fu = followUpOnStart(appt);
+    if (fu.mark) await markFollowUp(req, appt, doctor?.name ?? null, fu.send);
 
     clearPriorityFor(appt.id);
     if (appt.doctorId != null) {
@@ -267,41 +334,31 @@ export const finishMyConsultation = async (req: Request, res: Response): Promise
   }
 };
 
-/** The doctor's OPD note for a visit = the web's DoctorNote (one per PRN per visit date). */
-const NOTE_FIELDS = ['chiefComplaints', 'diagnosis', 'generalExamination', 'clinicalNotes', 'advice', 'cvs', 'rs', 'cns', 'pa'] as const;
-type NoteField = (typeof NOTE_FIELDS)[number];
-
-type DoctorNoteRow = {
-  id: number;
-  noteTemplateId: string | null;
-  templatedValues: string | null;
-  updatedAt: Date;
-} & Partial<Record<NoteField, string | null>>;
-
-function shapeNote(n: DoctorNoteRow) {
-  let template: { schema: unknown[]; values: Record<string, unknown> } | null = null;
-  if (n.noteTemplateId && n.templatedValues) {
-    try {
-      const t = JSON.parse(n.templatedValues) as { _schema?: unknown[]; _values?: Record<string, unknown> };
-      template = { schema: Array.isArray(t._schema) ? t._schema : [], values: t._values ?? {} };
-    } catch {
-      template = { schema: [], values: {} };
-    }
-  }
-  return {
-    id: n.id,
-    fields: Object.fromEntries(NOTE_FIELDS.map((k) => [k, n[k] ?? ''])) as Record<NoteField, string>,
-    noteTemplateId: n.noteTemplateId,
-    template,
-    updatedAt: n.updatedAt,
-  };
-}
-
+/** A DoctorNote saved by an earlier app version (one per PRN per visit date) — read-only now. */
 async function findVisitNote(prn: number, date: string) {
   return prisma.doctorNote.findFirst({ where: { prn, date }, orderBy: { id: 'desc' } });
 }
 
-/** GET /api/opd/my-queue/:appointmentId — patient header, vitals, allergies, OPD note, last prescription. */
+/** The visit's OPD note = the web's OPDAssessment for this appointment (latest wins, as on the web). */
+async function findVisitAssessment(appointmentId: number) {
+  return prisma.oPDAssessment.findFirst({ where: { appointmentId }, orderBy: { id: 'desc' } });
+}
+
+const RX_SELECT = {
+  id: true,
+  prescriptionId: true,
+  prescribedDate: true,
+  prescribedBy: true,
+  prescribedById: true,
+  tablets: {
+    select: { genericName: true, brandName: true, frequency: true, duration: true, instructions: true, quantity: true, quantityUnit: true },
+    orderBy: { id: 'asc' as const },
+  },
+} as const;
+
+const todayIst = () => moment().tz(TZ).format('YYYY-MM-DD');
+
+/** GET /api/opd/my-queue/:appointmentId — patient header, vitals, allergies, OPD note, prescriptions. */
 export const getMyConsultation = async (req: Request, res: Response): Promise<void> => {
   try {
     const own = await loadOwnAppointment(req, res);
@@ -309,22 +366,20 @@ export const getMyConsultation = async (req: Request, res: Response): Promise<vo
     const { appt, doctor } = own;
     const prn = appt.prnNumber != null ? String(appt.prnNumber) : null;
 
-    const [note, allergies, lastRx] = await Promise.all([
+    const [assessment, legacy, allergies, visitRx, lastRx] = await Promise.all([
+      findVisitAssessment(appt.id),
       appt.prnNumber != null ? findVisitNote(appt.prnNumber, appt.date) : null,
       prn ? prisma.allergy.findMany({ where: { prn }, select: { id: true, genericName: true } }) : [],
-      prn
-        ? prisma.prescription.findFirst({
-            where: { prn },
-            orderBy: { id: 'desc' },
-            select: {
-              prescriptionId: true,
-              prescribedDate: true,
-              prescribedBy: true,
-              tablets: { select: { genericName: true, brandName: true, frequency: true, duration: true, instructions: true, quantity: true } },
-            },
-          })
-        : null,
+      // This visit's prescription (same PRN, same date) — the one "Update" edits.
+      prn ? prisma.prescription.findFirst({ where: { prn, prescribedDate: appt.date }, orderBy: { id: 'desc' }, select: RX_SELECT }) : null,
+      // The last one before this visit — for "Repeat last prescription".
+      prn ? prisma.prescription.findFirst({ where: { prn, NOT: { prescribedDate: appt.date } }, orderBy: { id: 'desc' }, select: RX_SELECT }) : null,
     ]);
+
+    // Same rule as the web's PUT /prescription: the prescribing doctor, on the day it was written.
+    const canEditRx = !!visitRx && visitRx.prescribedDate === todayIst() && (await isPrescriber(req.user as any, visitRx));
+    const rxOut = (rx: typeof visitRx) =>
+      rx ? { prescriptionId: rx.prescriptionId, prescribedDate: rx.prescribedDate, prescribedBy: rx.prescribedBy, tablets: rx.tablets } : null;
 
     res.status(200).json({
       data: {
@@ -342,8 +397,13 @@ export const getMyConsultation = async (req: Request, res: Response): Promise<vo
         phone: appt.phoneNumber,
         vitals: vitalsOf(appt),
         allergies,
-        note: note ? shapeNote(note) : null,
-        lastPrescription: lastRx,
+        doctorName: doctor?.name ?? appt.doctorName ?? null,
+        note: assessment ? shapeAssessment(assessment) : null,
+        // Only when there is no OPDAssessment: a note from an earlier app version, shown read-only.
+        legacyNote: !assessment && legacy ? { id: legacy.id, sections: legacyNoteSections(legacy as unknown as Record<string, unknown>), updatedAt: legacy.updatedAt } : null,
+        isFollowUp: !!appt.isfollowup,
+        visitPrescription: visitRx ? { ...rxOut(visitRx), canEdit: canEditRx } : null,
+        lastPrescription: rxOut(lastRx),
       },
     });
   } catch (error) {
@@ -353,10 +413,14 @@ export const getMyConsultation = async (req: Request, res: Response): Promise<vo
 };
 
 /**
- * PUT /api/opd/my-queue/:appointmentId/assessment — save the doctor's OPD note.
- * Body: { fields: {chiefComplaints, diagnosis, ...} } for the standard note, or
- * { noteTemplateId, templatedValueMap } for a template (frozen at save time, like the web).
- * Saving never messages the patient — POST /send-notes does that.
+ * PUT /api/opd/my-queue/:appointmentId/assessment — save the doctor's OPD note
+ * into OPDAssessment, the record the web's OPD note form reads and writes.
+ * Body: { fields: {history, examination, diagnosis, investigation, treatmentPlan},
+ *         vitals, extras, followUp, vaccinations, noteTemplateId?, templatedValueMap? }.
+ * Same column mapping as the web (mapOpdFormToColumns). Choosing a follow-up
+ * marks the visit as a follow-up, as the web does (followUpOnNoteSave): the
+ * free follow-up WhatsApp goes only to a New patient whose visit wasn't
+ * already marked at Start. Nothing else is sent.
  */
 export const saveMyAssessment = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -370,39 +434,56 @@ export const saveMyAssessment = async (req: Request, res: Response): Promise<voi
       return;
     }
 
-    const b = (req.body ?? {}) as { fields?: Record<string, unknown>; noteTemplateId?: unknown; templatedValueMap?: unknown };
-    const fields: Partial<Record<NoteField, string>> = {};
-    for (const k of NOTE_FIELDS) if (typeof b.fields?.[k] === 'string') fields[k] = b.fields[k] as string;
+    const body = (req.body ?? {}) as AppNoteBody;
+    const existing = await findVisitAssessment(appt.id);
+    const drawn = existing ? shapeAssessment(existing).drawn : [];
+    const form = appBodyToForm(body, {
+      creating: !existing,
+      appt: { patientName: appt.patientName, age: appt.age, gender: appt.gender, prnNumber: appt.prnNumber, date: appt.date, department: appt.department },
+      doctor: { name: doctor?.name ?? appt.doctorName ?? null, kmcNo: doctor?.kmcNumber ?? null, department: doctor?.departmentName ?? null },
+      nowTime: moment().tz(TZ).format('HH:mm'),
+      drawn,
+    });
+    const data: Record<string, unknown> = mapOpdFormToColumns(form, existing?.treatmentPlan);
 
-    let templatePart: { noteTemplateId: string | null; templatedValues: string | null } = { noteTemplateId: null, templatedValues: null };
-    if (typeof b.noteTemplateId === 'string' && b.noteTemplateId && b.templatedValueMap && typeof b.templatedValueMap === 'object') {
-      const schema = await snapshotTemplateFields(b.noteTemplateId);
+    const tpl = templateChoice(body);
+    if (tpl) {
+      const schema = await snapshotTemplateFields(tpl.noteTemplateId);
       if (!schema) {
         res.status(400).json({ error: 'That note template no longer exists.' });
         return;
       }
-      templatePart = { noteTemplateId: b.noteTemplateId, templatedValues: JSON.stringify({ _schema: schema, _values: b.templatedValueMap }) };
+      data.noteTemplateId = tpl.noteTemplateId;
+      data.templatedValues = JSON.stringify({ _schema: schema, _values: tpl.values });
+    } else if (body.noteTemplateId === null) {
+      // The doctor switched back to the standard sections.
+      data.noteTemplateId = null;
+      data.templatedValues = null;
     }
 
-    const by = req.user?.username ?? null;
-    const existing = await findVisitNote(appt.prnNumber, appt.date);
     const saved = existing
-      ? await prisma.doctorNote.update({
-          where: { id: existing.id },
-          data: { ...fields, ...templatePart, doctorId: existing.doctorId ?? doctor?.id ?? appt.doctorId, updatedBy: by },
-        })
-      : await prisma.doctorNote.create({
-          data: { prn: appt.prnNumber, date: appt.date, ...fields, ...templatePart, doctorId: doctor?.id ?? appt.doctorId, createdBy: by, updatedBy: by },
+      ? await prisma.oPDAssessment.update({ where: { id: existing.id }, data })
+      : await prisma.oPDAssessment.create({
+          data: { ...data, appointmentId: appt.id, doctorId: doctor?.id ?? appt.doctorId ?? null, createdBy: actorId } as any,
         });
 
+    // A follow-up on the note marks the visit, as the web does; a new patient
+    // not marked at Start also gets the free follow-up message then.
+    let isFollowUp = !!appt.isfollowup;
+    const fu = followUpOnNoteSave(appt, saved.followUp);
+    if (fu.mark) {
+      await markFollowUp(req, appt, doctor?.name ?? null, fu.send);
+      isFollowUp = true;
+    }
+
     await auditLog(req, {
-      module: 'doctor-notes',
+      module: 'opd-assessment',
       action: existing ? 'UPDATE' : 'CREATE',
-      entityType: 'DoctorNote',
+      entityType: 'OPDAssessment',
       entityId: saved.id,
-      payload: { appointmentId: appt.id, templated: !!templatePart.noteTemplateId, via: 'mobile' },
+      payload: { appointmentId: appt.id, templated: !!saved.noteTemplateId, followUp: saved.followUp ?? null, via: 'mobile' },
     });
-    res.status(200).json({ data: shapeNote(saved) });
+    res.status(200).json({ data: shapeAssessment(saved), isFollowUp });
   } catch (error) {
     console.error('[opd:my-queue:assessment] failed:', error);
     res.status(500).json({ error: 'Failed to save the OPD note' });
@@ -482,11 +563,22 @@ export const sendMyNotes = async (req: Request, res: Response): Promise<void> =>
     if (actorId === null) return;
     const own = await loadOwnAppointment(req, res);
     if (!own) return;
-    const { appt, doctor } = own;
-    const note = appt.prnNumber != null ? await findVisitNote(appt.prnNumber, appt.date) : null;
-    if (!note || appt.prnNumber == null) {
+    const { appt } = own;
+    if (appt.prnNumber == null) {
       res.status(409).json({ error: 'Save the OPD note before sending it.' });
       return;
+    }
+    // The same PDF the web's Print / WhatsApp builds: the visit's OPDAssessment,
+    // else a DoctorNote from an earlier app version.
+    let summary: Awaited<ReturnType<typeof renderVisitSummaryForAppointment>>;
+    try {
+      summary = await renderVisitSummaryForAppointment(appt.id);
+    } catch (e) {
+      if (e instanceof VisitSummaryError) {
+        res.status(e.status).json({ error: e.message });
+        return;
+      }
+      throw e;
     }
     const previous = await prisma.appAuditLog.count({ where: { ...VISIT_SUMMARY_SEND_AUDIT, entityId: String(appt.id) } });
     const first = process.env.GOBUZZ_OPD_SUMMARY_TEMPLATE_NAME;
@@ -499,25 +591,21 @@ export const sendMyNotes = async (req: Request, res: Response): Promise<void> =>
       previous > 0
         ? process.env.GOBUZZ_OPD_SUMMARY_UPDATE_TEMPLATE_LANG || process.env.GOBUZZ_OPD_SUMMARY_TEMPLATE_LANG || 'en'
         : process.env.GOBUZZ_OPD_SUMMARY_TEMPLATE_LANG || 'en';
-    const built = await buildRecordFile('REC_OPD', String(note.id), appt.prnNumber, appt.patientName);
-    if (!built) {
-      res.status(500).json({ error: 'Could not build the consultation summary PDF.' });
-      return;
-    }
+    const stored = savePrivateFile(summary.buffer, summary.fileName);
     const sent = await sendVisitPdf({
       appt,
-      doctorName: doctor?.name ?? appt.doctorName ?? 'your doctor',
-      filePath: built.filePath,
-      displayName: `VisitSummary_${appt.date}.pdf`,
+      doctorName: summary.doctorName && summary.doctorName !== '-' ? summary.doctorName : appt.doctorName ?? 'your doctor',
+      filePath: stored.filePath,
+      displayName: summary.fileName,
       templateName,
       templateLang,
     });
     await auditLog(req, {
       ...VISIT_SUMMARY_SEND_AUDIT,
       entityId: appt.id,
-      payload: { prn: appt.prnNumber, date: appt.date, template: previous > 0 ? 'updated' : 'initial', templateName, sentTo: sent.sentTo, messageId: sent.messageId, noteId: note.id, via: 'mobile' },
+      payload: { prn: appt.prnNumber, date: appt.date, template: previous > 0 ? 'updated' : 'initial', templateName, sentTo: sent.sentTo, messageId: sent.messageId, via: 'mobile' },
     });
-    res.status(200).json({ data: { noteId: note.id, sentTo: sent.sentTo, sentAt: new Date() } });
+    res.status(200).json({ data: { sentTo: sent.sentTo, sentAt: new Date() } });
   } catch (error) {
     if (error instanceof SendError) {
       res.status(error.status).json({ error: error.message });
@@ -582,7 +670,30 @@ export const getMyEstimates = async (req: Request, res: Response): Promise<void>
   }
 };
 
-type RxTabletIn = { genericName?: string; brandName?: string; frequency?: string; duration?: string; instructions?: string; quantity?: number };
+type RxTabletIn = { genericName?: string; brandName?: string; frequency?: string; duration?: string; instructions?: string; quantity?: number; quantityUnit?: string | null };
+
+/** Medicines from the app → Tablet rows; null when empty or a line lacks dose/duration. */
+export function cleanTablets(raw: unknown) {
+  const tablets = (Array.isArray(raw) ? raw : []) as RxTabletIn[];
+  const clean = tablets
+    .map((t) => {
+      const genericName = String(t?.genericName ?? '').trim();
+      const brandName = String(t?.brandName ?? '').trim();
+      const unit = typeof t?.quantityUnit === 'string' ? t.quantityUnit.trim().slice(0, 10) : '';
+      return {
+        genericName: genericName || brandName,
+        brandName: brandName || genericName,
+        frequency: String(t?.frequency ?? '').trim(),
+        duration: String(t?.duration ?? '').trim(),
+        instructions: String(t?.instructions ?? '').trim(),
+        quantity: Math.max(0, Math.round(Number(t?.quantity) || 0)),
+        quantityUnit: unit || null,
+      };
+    })
+    .filter((t) => t.brandName);
+  if (!clean.length || clean.some((t) => !t.frequency || !t.duration)) return null;
+  return clean;
+}
 
 /**
  * POST /api/opd/my-queue/:appointmentId/prescription — sign (save) the visit's
@@ -601,18 +712,8 @@ export const signMyPrescription = async (req: Request, res: Response): Promise<v
       res.status(400).json({ error: 'This visit has no PRN, so a prescription cannot be saved.' });
       return;
     }
-    const tablets = (Array.isArray(req.body?.tablets) ? req.body.tablets : []) as RxTabletIn[];
-    const clean = tablets
-      .map((t) => ({
-        genericName: String(t.genericName ?? '').trim(),
-        brandName: String(t.brandName ?? '').trim(),
-        frequency: String(t.frequency ?? '').trim(),
-        duration: String(t.duration ?? '').trim(),
-        instructions: String(t.instructions ?? '').trim(),
-        quantity: Math.max(0, Math.round(Number(t.quantity) || 0)),
-      }))
-      .filter((t) => t.brandName || t.genericName);
-    if (!clean.length || clean.some((t) => !t.frequency || !t.duration)) {
+    const clean = cleanTablets(req.body?.tablets);
+    if (!clean) {
       res.status(400).json({ error: 'Every medicine needs a dose and a duration.' });
       return;
     }
@@ -626,7 +727,7 @@ export const signMyPrescription = async (req: Request, res: Response): Promise<v
         prescribedDate: appt.date,
         prescribedById: String(actorId),
         prescribedByKMC: doctor?.kmcNumber ?? null,
-        tablets: { create: clean.map((t) => ({ ...t, genericName: t.genericName || t.brandName, brandName: t.brandName || t.genericName })) },
+        tablets: { create: clean },
       },
       include: { tablets: true },
     });
@@ -639,5 +740,59 @@ export const signMyPrescription = async (req: Request, res: Response): Promise<v
   } catch (error) {
     console.error('[opd:my-queue:prescription] failed:', error);
     res.status(500).json({ error: 'Failed to save the prescription' });
+  }
+};
+
+/**
+ * PUT /api/opd/my-queue/:appointmentId/prescription/:prescriptionId — correct
+ * this visit's prescription. Same rules as the web's PUT /api/prescription/:id:
+ * only the prescribing doctor, only on the day it was written; the medicine
+ * rows are replaced, before/after logged, HMIS re-synced. No WhatsApp.
+ */
+export const updateMyPrescription = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const actorId = getClinicalActor(req, res);
+    if (actorId === null) return;
+    const own = await loadOwnAppointment(req, res);
+    if (!own) return;
+    const { appt } = own;
+    const prescriptionId = String(req.params.prescriptionId ?? '');
+    const existing = await prisma.prescription.findUnique({ where: { prescriptionId }, include: { tablets: { orderBy: { id: 'asc' } } } });
+    if (!existing || appt.prnNumber == null || existing.prn !== String(appt.prnNumber) || existing.prescribedDate !== appt.date) {
+      res.status(404).json({ error: 'That prescription is not part of this visit.' });
+      return;
+    }
+    if (existing.prescribedDate !== todayIst()) {
+      res.status(403).json({ error: "Only today's prescriptions can be edited." });
+      return;
+    }
+    if (!(await isPrescriber(req.user as any, existing))) {
+      res.status(403).json({ error: 'Only the doctor who wrote this prescription can edit it.' });
+      return;
+    }
+    const clean = cleanTablets(req.body?.tablets);
+    if (!clean) {
+      res.status(400).json({ error: 'Every medicine needs a dose and a duration.' });
+      return;
+    }
+    const updated = await prisma.$transaction(async (tx) => {
+      await tx.tablet.deleteMany({ where: { prescriptionId } });
+      return tx.prescription.update({
+        where: { prescriptionId },
+        data: { tablets: { create: clean } },
+        include: { tablets: { orderBy: { id: 'asc' } } },
+      });
+    });
+    const brief = (rows: typeof existing.tablets) =>
+      rows.map((t) => ({ genericName: t.genericName, brandName: t.brandName, frequency: t.frequency, duration: t.duration, instructions: t.instructions, quantity: t.quantity }));
+    await auditLog(req, {
+      module: 'prescription', action: 'UPDATE', entityType: 'Prescription', entityId: existing.id,
+      payload: { prescriptionId, prn: existing.prn, appointmentId: appt.id, before: brief(existing.tablets), after: brief(updated.tablets), via: 'mobile' },
+    });
+    res.status(200).json({ data: { prescriptionId, id: existing.id } });
+    syncPrescriptionToHmis(updated, 'prescription_updated').catch((err) => console.error('HMIS prescription sync (update) failed:', err));
+  } catch (error) {
+    console.error('[opd:my-queue:prescription:update] failed:', error);
+    res.status(500).json({ error: 'Failed to update the prescription' });
   }
 };
