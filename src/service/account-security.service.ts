@@ -64,12 +64,14 @@ export const CHANNEL_SUB_ADMIN_TYPES: ReadonlyArray<string> = ['OT Channel', 'Th
 
 /**
  * Channel screens (waiting-area / OT / therapy display logins) skip the
- * authenticator, email and password-expiry steps. A channel login is an
- * employee ID of exactly C<number> (opens /channel/<number>) or one of the
- * channel sub-admin types. Exact match so an ID like "EMPC123" doesn't qualify.
+ * authenticator, email and password-expiry steps. A channel login is a
+ * non-doctor account whose employee ID contains C<number> (e.g. "C6" or
+ * "JMRHC6"): the same test the web login uses to open /channel/<number>, so
+ * such an account can only ever land on a channel page. Or one of the
+ * channel sub-admin types.
  */
-export const isChannelAccount = (user: Pick<User, 'employeeId' | 'subAdminType'>): boolean =>
-  /^C\d+$/i.test((user.employeeId ?? '').trim()) ||
+export const isChannelAccount = (user: Pick<User, 'role' | 'employeeId' | 'subAdminType'>): boolean =>
+  (user.role !== 'doctor' && /C\d+/i.test(user.employeeId ?? '')) ||
   (!!user.subAdminType && CHANNEL_SUB_ADMIN_TYPES.includes(user.subAdminType));
 
 export const requiresMfa = (user: Pick<User, 'role' | 'employeeId' | 'subAdminType'>): boolean =>
