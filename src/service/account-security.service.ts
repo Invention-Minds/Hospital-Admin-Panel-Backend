@@ -59,7 +59,21 @@ function decryptSecret(stored: string): string {
 
 // ---- Policy checks ---------------------------------------------------------
 
-export const requiresMfa = (user: Pick<User, 'role'>): boolean => MFA_ROLES.includes(user.role);
+/** Sub-admin types that are shared display/queue screens, not personal logins. */
+export const CHANNEL_SUB_ADMIN_TYPES: ReadonlyArray<string> = ['OT Channel', 'Therapy Channel'];
+
+/**
+ * Channel screens (waiting-area / OT / therapy display logins) skip the
+ * authenticator, email and password-expiry steps. A channel login is an
+ * employee ID of exactly C<number> (opens /channel/<number>) or one of the
+ * channel sub-admin types. Exact match so an ID like "EMPC123" doesn't qualify.
+ */
+export const isChannelAccount = (user: Pick<User, 'employeeId' | 'subAdminType'>): boolean =>
+  /^C\d+$/i.test((user.employeeId ?? '').trim()) ||
+  (!!user.subAdminType && CHANNEL_SUB_ADMIN_TYPES.includes(user.subAdminType));
+
+export const requiresMfa = (user: Pick<User, 'role' | 'employeeId' | 'subAdminType'>): boolean =>
+  MFA_ROLES.includes(user.role) && !isChannelAccount(user);
 
 export function isPasswordExpired(user: Pick<User, 'passwordChangedAt'>): boolean {
   if (!user.passwordChangedAt) return true;
@@ -71,6 +85,7 @@ export type LoginStep = 'mfa_setup' | 'mfa' | 'email' | 'password';
 
 /** The next thing this user must do before a session token is issued, or null. */
 export function nextLoginStep(user: User, mfaPassed: boolean): LoginStep | null {
+  if (isChannelAccount(user)) return null;
   if (requiresMfa(user) && !mfaPassed) return user.totpEnabledAt ? 'mfa' : 'mfa_setup';
   if (!user.email || !user.emailVerifiedAt) return 'email';
   if (isPasswordExpired(user)) return 'password';
