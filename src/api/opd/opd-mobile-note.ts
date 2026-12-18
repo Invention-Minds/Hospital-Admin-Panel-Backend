@@ -52,6 +52,43 @@ function parseVaccinationList(stored: string | null | undefined): unknown[] {
   }
 }
 
+/**
+ * App 1.0.0 (live on both stores) still sends and reads the old DoctorNote
+ * section names. Until every doctor is on 1.0.1+, a body with only those names
+ * is mapped onto the five OPDAssessment sections, and every note is echoed back
+ * under them too. Round trip is stable: what 1.0 reads back, it saves unchanged.
+ */
+export const LEGACY_FIELD_KEYS = ['chiefComplaints', 'diagnosis', 'generalExamination', 'clinicalNotes', 'advice', 'cvs', 'rs', 'cns', 'pa'] as const;
+type LegacyKey = (typeof LEGACY_FIELD_KEYS)[number];
+const LEGACY_SYSTEMS: [LegacyKey, string][] = [['cvs', 'CVS'], ['rs', 'RS'], ['cns', 'CNS'], ['pa', 'P/A']];
+
+/** Old (1.0) section names → the five sections; null when the body is the current shape. */
+export function legacyFieldsToSections(f: Record<string, unknown> | undefined): Partial<Record<SectionKey, string>> | null {
+  if (!f || typeof f !== 'object') return null;
+  if ((['history', 'examination', 'investigation', 'treatmentPlan'] as const).some((k) => k in f)) return null;
+  if (!LEGACY_FIELD_KEYS.some((k) => k !== 'diagnosis' && k in f)) return null;
+  const s = (k: LegacyKey) => (typeof f[k] === 'string' ? (f[k] as string).trim() : undefined);
+  const join = (parts: (string | undefined)[]) => parts.filter((p) => p).join('\n');
+  const out: Partial<Record<SectionKey, string>> = {};
+  if (s('chiefComplaints') !== undefined || s('clinicalNotes') !== undefined) {
+    out.history = join([s('chiefComplaints'), s('clinicalNotes') ? `Notes: ${s('clinicalNotes')}` : undefined]);
+  }
+  if (s('generalExamination') !== undefined || LEGACY_SYSTEMS.some(([k]) => s(k) !== undefined)) {
+    out.examination = join([s('generalExamination'), ...LEGACY_SYSTEMS.map(([k, label]) => (s(k) ? `${label}: ${s(k)}` : undefined))]);
+  }
+  if (s('diagnosis') !== undefined) out.diagnosis = s('diagnosis');
+  if (s('advice') !== undefined) out.treatmentPlan = s('advice');
+  return out;
+}
+
+/** The five sections echoed under 1.0's names (systems and notes were folded into exam/history on save). */
+function legacyMirror(fields: Record<SectionKey, string>): Record<LegacyKey, string> {
+  return {
+    chiefComplaints: fields.history, diagnosis: fields.diagnosis, generalExamination: fields.examination,
+    clinicalNotes: '', advice: fields.treatmentPlan, cvs: '', rs: '', cns: '', pa: '',
+  };
+}
+
 /** OPDAssessment row → the note the app edits. */
 export function shapeAssessment(a: AssessmentRow) {
   const { diagnosis, treatmentPlan } = splitPlan(a.treatmentPlan);
@@ -77,7 +114,8 @@ export function shapeAssessment(a: AssessmentRow) {
 
   return {
     id: a.id,
-    fields,
+    // 1.0.1+ reads the five sections; 1.0.0 reads its old names (see LEGACY_FIELD_KEYS).
+    fields: { ...legacyMirror(fields), ...fields },
     /** Sections drawn by hand on the web — kept as they are when the app saves. */
     drawn,
     vitals: Object.fromEntries(VITAL_KEYS.map((k) => [k, a[k] ?? ''])) as Record<VitalKey, string>,
@@ -142,9 +180,10 @@ const bool = (v: unknown): boolean | undefined => (typeof v === 'boolean' ? v : 
 export function appBodyToForm(body: AppNoteBody, ctx: NoteContext): Record<string, unknown> {
   const form: Record<string, unknown> = {};
   const drawn = new Set(ctx.drawn ?? []);
+  const sections = legacyFieldsToSections(body.fields as Record<string, unknown> | undefined) ?? body.fields;
 
   for (const k of SECTION_KEYS) {
-    const v = str(body.fields?.[k]);
+    const v = str(sections?.[k]);
     if (v === undefined || drawn.has(k)) continue;
     form[k] = v;
   }

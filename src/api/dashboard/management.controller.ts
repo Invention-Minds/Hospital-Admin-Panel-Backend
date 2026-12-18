@@ -1,31 +1,60 @@
 import { Request, Response } from 'express';
+import moment from 'moment-timezone';
 import prisma from '../../service/prisma-client';
 
-function todayYmd(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+/**
+ * How "a day" is counted. The web summary has always used the server's own
+ * clock (kept as is); the mobile dashboard uses hospital time (IST), anchored
+ * on the requested date, so it is right on a UTC server too.
+ */
+export interface DayClock {
+  today(): string;
+  /** Date n days before the window's end. */
+  daysAgo(n: number): string;
+  start(ymd: string): Date;
+  end(ymd: string): Date;
+  firstOfMonth(): string;
+  ymdOf(d: Date): string;
 }
 
-function daysAgoYmd(n: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() - n);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
+const pad = (n: number) => String(n).padStart(2, '0');
+const localYmd = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
-function startOfDay(ymd: string): Date {
-  const [y, m, d] = ymd.split('-').map(Number);
-  return new Date(y, m - 1, d, 0, 0, 0, 0);
-}
+/** The web's original behaviour: server-local time, windows relative to now. */
+export const serverClock: DayClock = {
+  today: () => localYmd(new Date()),
+  daysAgo: (n) => {
+    const d = new Date();
+    d.setDate(d.getDate() - n);
+    return localYmd(d);
+  },
+  start: (ymd) => {
+    const [y, m, d] = ymd.split('-').map(Number);
+    return new Date(y, m - 1, d, 0, 0, 0, 0);
+  },
+  end: (ymd) => {
+    const [y, m, d] = ymd.split('-').map(Number);
+    return new Date(y, m - 1, d, 23, 59, 59, 999);
+  },
+  firstOfMonth: () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-01`;
+  },
+  ymdOf: localYmd,
+};
 
-function endOfDay(ymd: string): Date {
-  const [y, m, d] = ymd.split('-').map(Number);
-  return new Date(y, m - 1, d, 23, 59, 59, 999);
-}
+const TZ = 'Asia/Kolkata';
+/** Hospital time (IST), with every window ending on `date`. */
+export const istClock = (date: string): DayClock => ({
+  today: () => moment().tz(TZ).format('YYYY-MM-DD'),
+  daysAgo: (n) => moment.tz(date, TZ).subtract(n, 'days').format('YYYY-MM-DD'),
+  start: (ymd) => moment.tz(ymd, TZ).startOf('day').toDate(),
+  end: (ymd) => moment.tz(ymd, TZ).endOf('day').toDate(),
+  firstOfMonth: () => moment.tz(date, TZ).startOf('month').format('YYYY-MM-DD'),
+  ymdOf: (d) => moment(d).tz(TZ).format('YYYY-MM-DD'),
+});
 
-function firstOfMonthYmd(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
-}
+export type ManagementSummary = Awaited<ReturnType<typeof buildManagementSummary>>;
 
 /**
  * GET /api/dashboard/management/summary?date=YYYY-MM-DD
@@ -37,11 +66,23 @@ function firstOfMonthYmd(): string {
  */
 export const getManagementSummary = async (req: Request, res: Response): Promise<void> => {
   try {
-    const dateParam = (req.query.date as string | undefined) || todayYmd();
+    res.json(await buildManagementSummary((req.query.date as string | undefined) || serverClock.today(), serverClock));
+  } catch (err) {
+    console.error('[dashboard.management.summary] error:', err);
+    res.status(500).json({ error: 'Failed to load management summary' });
+  }
+};
+
+/** The summary's numbers for one day — shared by the web and mobile endpoints. */
+export async function buildManagementSummary(dateParam: string, clock: DayClock) {
+  const daysAgoYmd = clock.daysAgo;
+  const startOfDay = clock.start;
+  const endOfDay = clock.end;
+  {
     const todayStart = startOfDay(dateParam);
     const todayEnd = endOfDay(dateParam);
     const thirtyDaysAgo = daysAgoYmd(29);
-    const monthStart = firstOfMonthYmd();
+    const monthStart = clock.firstOfMonth();
 
     // ─── Today's footfall (4-way split) ─────────────────────────────────
     const [opdCount, ipdAdmits, erCount, dayCareCount] = await Promise.all([
@@ -185,8 +226,7 @@ export const getManagementSummary = async (req: Request, res: Response): Promise
       const b = dateBuckets.get(o.date);
       if (b) b.opd = o._count._all;
     }
-    const toYmd = (d: Date): string =>
-      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const toYmd = clock.ymdOf;
     for (const r of ipdRows) {
       const k = toYmd(new Date(r.admissionDate));
       const b = dateBuckets.get(k);
@@ -334,12 +374,12 @@ export const getManagementSummary = async (req: Request, res: Response): Promise
       admDisMap.set(daysAgoYmd(i), { admissions: 0, discharges: 0 });
     }
     for (const a of admissionPerDay) {
-      const k = `${a.admissionDate.getFullYear()}-${String(a.admissionDate.getMonth() + 1).padStart(2, '0')}-${String(a.admissionDate.getDate()).padStart(2, '0')}`;
+      const k = toYmd(a.admissionDate);
       const b = admDisMap.get(k);
       if (b) b.admissions++;
     }
     for (const d of dischargePerDay) {
-      const k = `${d.dischargeDate.getFullYear()}-${String(d.dischargeDate.getMonth() + 1).padStart(2, '0')}-${String(d.dischargeDate.getDate()).padStart(2, '0')}`;
+      const k = toYmd(d.dischargeDate);
       const b = admDisMap.get(k);
       if (b) b.discharges++;
     }
@@ -447,7 +487,7 @@ export const getManagementSummary = async (req: Request, res: Response): Promise
       count: triageMap.get(c) || 0,
     }));
 
-    res.json({
+    return {
       date: dateParam,
       footfallToday,
       bedOccupancy,
@@ -465,9 +505,6 @@ export const getManagementSummary = async (req: Request, res: Response): Promise
       hospitalDemographics,
       revenueTrend30d,
       erTriageToday,
-    });
-  } catch (err) {
-    console.error('[dashboard.management.summary] error:', err);
-    res.status(500).json({ error: 'Failed to load management summary' });
+    };
   }
-};
+}

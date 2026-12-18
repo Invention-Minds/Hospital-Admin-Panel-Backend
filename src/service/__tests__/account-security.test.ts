@@ -13,8 +13,8 @@ jest.mock('../prisma-client', () => ({
 jest.mock('../mailer.service', () => ({ sendOtpEmail: jest.fn().mockResolvedValue(true) }));
 
 import {
-  createCaptcha, getMfaSetup, isPasswordExpired, isValidDownloadGrant, nextLoginStep, normalizeEmail,
-  passwordPolicyError, readChallenge, readDownloadTicket, signChallenge, signDownloadGrant, signDownloadTicket,
+  createCaptcha, getMfaSetup, isChannelAccount, isPasswordExpired, isValidDownloadGrant, nextLoginStep, normalizeEmail,
+  passwordPolicyError, readChallenge, readDownloadTicket, requiresMfa, signChallenge, signDownloadGrant, signDownloadTicket,
   verifyCaptcha, verifyMfaCode,
 } from '../account-security.service';
 
@@ -39,6 +39,25 @@ describe('account-security policy', () => {
     expect(nextLoginStep(baseUser({ role: 'admin', emailVerifiedAt: null }), true)).toBe('email');
     expect(nextLoginStep(baseUser({ role: 'doctor', passwordChangedAt: null }), false)).toBe('password');
     expect(nextLoginStep(baseUser({ role: 'doctor' }), false)).toBeNull();
+  });
+
+  it('channel screens skip authenticator, email and password expiry', () => {
+    const bare = { email: null, emailVerifiedAt: null, passwordChangedAt: null };
+    expect(nextLoginStep(baseUser({ role: 'admin', employeeId: 'C1', ...bare }), false)).toBeNull();
+    expect(nextLoginStep(baseUser({ role: 'admin', employeeId: 'c12', ...bare }), false)).toBeNull();
+    expect(nextLoginStep(baseUser({ role: 'sub_admin', subAdminType: 'OT Channel', ...bare }), false)).toBeNull();
+    expect(nextLoginStep(baseUser({ role: 'sub_admin', subAdminType: 'Therapy Channel', ...bare }), false)).toBeNull();
+    expect(nextLoginStep(baseUser({ role: 'admin', employeeId: 'JMRHC6', ...bare }), false)).toBeNull();
+    expect(isChannelAccount({ role: 'admin', employeeId: 'C3', subAdminType: null })).toBe(true);
+    expect(requiresMfa({ role: 'admin', employeeId: 'JMRHC6', subAdminType: null })).toBe(false);
+  });
+
+  it('other accounts keep the full checks', () => {
+    expect(isChannelAccount({ role: 'doctor', employeeId: 'JMRHC6', subAdminType: null })).toBe(false);
+    expect(isChannelAccount({ role: 'admin', employeeId: 'SA001', subAdminType: null })).toBe(false);
+    expect(isChannelAccount({ role: 'sub_admin', employeeId: null, subAdminType: 'TV Coordinator' })).toBe(false);
+    expect(nextLoginStep(baseUser({ role: 'admin', employeeId: 'SA001' }), false)).toBe('mfa_setup');
+    expect(requiresMfa({ role: 'admin', employeeId: 'A100', subAdminType: null })).toBe(true);
   });
 
   it('validates passwords and emails', () => {

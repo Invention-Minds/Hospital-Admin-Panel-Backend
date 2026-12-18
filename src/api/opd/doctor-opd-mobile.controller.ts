@@ -25,6 +25,7 @@ const TZ = 'Asia/Kolkata';
 // OPDAssessment has no diagnosis column; it is stored as the first line of
 // treatmentPlan. The helpers live in opd-diagnosis.ts (shared with the web form + PDF).
 import { joinPlan, splitPlan } from './opd-diagnosis';
+import { listScans } from './opd-scans';
 export { DX_PREFIX, joinPlan, splitPlan } from './opd-diagnosis';
 
 export type OpdVisitState = 'waiting' | 'in_consultation' | 'done' | 'postponed';
@@ -85,7 +86,7 @@ const APPOINTMENT_SELECT = {
 } as const;
 
 /** Loads the appointment and checks it belongs to the logged-in doctor (admins pass). Sends the error itself. */
-async function loadOwnAppointment(req: Request, res: Response) {
+export async function loadOwnAppointment(req: Request, res: Response) {
   const appointmentId = Number(req.params.appointmentId);
   if (!Number.isInteger(appointmentId) || appointmentId <= 0) {
     res.status(400).json({ error: 'Invalid appointment id' });
@@ -404,6 +405,9 @@ export const getMyConsultation = async (req: Request, res: Response): Promise<vo
         isFollowUp: !!appt.isfollowup,
         visitPrescription: visitRx ? { ...rxOut(visitRx), canEdit: canEditRx } : null,
         lastPrescription: rxOut(lastRx),
+        // Photos of the handwritten note sheet (private; fetched via /scans/:pageId).
+        scans: listScans(appt.id),
+        canRemoveScans: appt.date === todayIst(),
       },
     });
   } catch (error) {

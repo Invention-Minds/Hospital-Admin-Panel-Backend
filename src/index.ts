@@ -21,6 +21,7 @@ import uploadRoutes from './api/upload/upload.routes';
 import serviceRoutes from './api/services/services.routes';
 import estimationRoutes from './api/estimation/estimation.routes';
 import channelRoutes from './api/channel/channel.routes';
+import channelDisplayRoutes from './api/channel-display/channel-display.routes';
 import screenshotRoutes from './api/screenshot/screenshot.routes';
 import extraSlotCountRoutes from './api/extraslots/extraslots.router';
 import adRoutes from './api/ad/ad.routes';
@@ -90,6 +91,8 @@ import hmisImportRoutes from './api/hmis-import/hmis-import.routes';
 import schedulingRoutes from './api/scheduling/scheduling.routes';
 import dayCareRoutes from './api/day-care/day-care.routes';
 import diagnosisCodeMasterRoutes from './api/masters/diagnosis-code-master.routes';
+import researchCaseRoutes from './api/research-case/research-case.routes';
+import { registerResearchCaseCron } from './service/research-case-ai';
 import opProcedureRoutes from './api/op-procedure/op-procedure.routes';
 import dashboardRoutes from './api/dashboard/dashboard.routes';
 import staffAdminRoutes from './api/staff/staff.routes';
@@ -214,6 +217,8 @@ app.use('/api/storage',uploadRoutes);
 app.use('/api/services', serviceRoutes);
 app.use('/api/estimation', estimationRoutes);
 app.use('/api/channel', channelRoutes);
+// Waiting-area TV data, display-only token (see middleware/channel-display-auth).
+app.use('/api/channel-display', channelDisplayRoutes);
 app.use('/api/capture-screenshoot', screenshotRoutes);
 app.use('/api/extraslot-count', extraSlotCountRoutes);
 app.use('/api/ads',adRoutes);
@@ -292,6 +297,7 @@ app.use('/api/hmis-import', hmisImportRoutes);
 app.use('/api/scheduling', schedulingRoutes);
 app.use('/api/day-care', dayCareRoutes);
 app.use('/api/masters/diagnosis-codes', diagnosisCodeMasterRoutes);
+app.use('/api/research-cases', researchCaseRoutes);
 app.use('/api/op-procedures', opProcedureRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 // Phase 9.10 — Nurse / clinical-staff admin (separate from OT staff master)
@@ -416,6 +422,9 @@ app.listen(PORT, () => {
     // weekly per-indicator data-quality sweep (still runnable by hand via
     // POST /api/quality/indicators/data-quality-sweep).
     registerQiDeadlineCron();
+
+    // Research case studies — auto-build from research doctors' visits + AI drafts (daily 02:30 IST)
+    registerResearchCaseCron();
 
     // Security logging — aggregated threat-alert flush (~5 min) + daily log prune.
     registerSecurityAlertCron();

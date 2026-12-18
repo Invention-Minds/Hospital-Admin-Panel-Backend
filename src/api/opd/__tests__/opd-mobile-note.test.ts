@@ -72,7 +72,7 @@ describe('shapeAssessment', () => {
       vaccinations: JSON.stringify([{ vaccine: 'BCG', givenOn: '2026-12-14' }]),
       noteTemplateId: 't1', templatedValues: JSON.stringify({ _schema: [{ key: 'a' }], _values: { a: 'b' } }),
     });
-    expect(n.fields).toEqual({ history: 'Cough', examination: '', diagnosis: 'Bronchitis', investigation: 'X-ray', treatmentPlan: 'Syrup' });
+    expect(n.fields).toMatchObject({ history: 'Cough', examination: '', diagnosis: 'Bronchitis', investigation: 'X-ray', treatmentPlan: 'Syrup' });
     expect(n.vitals.bp).toBe('110/70');
     expect(n.extras).toMatchObject({ npo: false, otherScreening: true });
     expect(n.followUp).toBe('1 month');
@@ -86,6 +86,39 @@ describe('shapeAssessment', () => {
     expect(n.drawn).toEqual(['history']);
     expect(n.fields.history).toBe('');
     expect(n.vaccinations).toEqual([]);
+  });
+});
+
+describe('app 1.0.0 compatibility (old DoctorNote section names)', () => {
+  const OLD = { chiefComplaints: 'Fever 3 days', diagnosis: 'Viral fever', generalExamination: 'Febrile', clinicalNotes: 'No travel', advice: 'Paracetamol, fluids', cvs: 'S1S2 heard', rs: 'Clear', cns: '', pa: 'Soft' };
+
+  it('maps a 1.0 save onto the five sections (nothing dropped)', () => {
+    const form = appBodyToForm({ fields: OLD }, { ...CTX, creating: false });
+    expect(form).toMatchObject({
+      history: 'Fever 3 days\nNotes: No travel',
+      examination: 'Febrile\nCVS: S1S2 heard\nRS: Clear\nP/A: Soft',
+      diagnosis: 'Viral fever',
+      treatmentPlan: 'Paracetamol, fluids',
+    });
+    expect(form).not.toHaveProperty('investigation');
+  });
+
+  it('echoes the note under the old names, and a 1.0 re-save changes nothing', () => {
+    const cols = mapOpdFormToColumns(appBodyToForm({ fields: OLD }, { ...CTX, creating: false }));
+    const first = shapeAssessment({ id: 3, ...(cols as any) });
+    expect(first.fields).toMatchObject({ chiefComplaints: 'Fever 3 days\nNotes: No travel', generalExamination: 'Febrile\nCVS: S1S2 heard\nRS: Clear\nP/A: Soft', diagnosis: 'Viral fever', advice: 'Paracetamol, fluids', clinicalNotes: '', cvs: '' });
+    const oldView = Object.fromEntries(['chiefComplaints', 'diagnosis', 'generalExamination', 'clinicalNotes', 'advice', 'cvs', 'rs', 'cns', 'pa'].map((k) => [k, (first.fields as any)[k]]));
+    const again = shapeAssessment({ id: 3, ...(mapOpdFormToColumns(appBodyToForm({ fields: oldView }, { ...CTX, creating: false }), cols.treatmentPlan as string) as any) });
+    expect(again.fields).toEqual(first.fields);
+  });
+
+  it('a current (1.0.1) body is never treated as old, even with the old names echoed back', () => {
+    const form = appBodyToForm({ fields: { history: 'H', examination: 'E', diagnosis: 'D', investigation: '', treatmentPlan: 'P', chiefComplaints: 'ignored' } as any }, { ...CTX, creating: false });
+    expect(form).toMatchObject({ history: 'H', examination: 'E', diagnosis: 'D', treatmentPlan: 'P' });
+  });
+
+  it('a body with only a diagnosis is the current shape (no remapping)', () => {
+    expect(appBodyToForm({ fields: { diagnosis: 'X' } }, { ...CTX, creating: false })).toMatchObject({ diagnosis: 'X' });
   });
 });
 

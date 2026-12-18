@@ -1,4 +1,5 @@
-import { Router } from 'express';
+import { Router, type NextFunction, type Request, type Response } from 'express';
+import multer from 'multer';
 import {
   createOpdAssessment,
   getOpdAssessmentById,
@@ -20,11 +21,25 @@ import {
   signMyPrescription,
   updateMyPrescription,
 } from './doctor-opd-mobile.controller';
+import { deleteMyScan, getMyScan, listMyScans, uploadMyScans } from './opd-scans.controller';
+import { MAX_PAGE_BYTES, MAX_PAGES_PER_UPLOAD } from './opd-scans';
 import { authenticateToken } from '../../middleware/middleware';
 import { requireDoctor } from '../../middleware/require-doctor';
 import { requireClinicalActor } from '../../middleware/audit-guard';
 
 const router = Router();
+
+// Photos of the handwritten note sheet: held in memory only until written to private storage.
+const scanUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_PAGE_BYTES, files: MAX_PAGES_PER_UPLOAD } }).array('pages', MAX_PAGES_PER_UPLOAD);
+const receiveScans = (req: Request, res: Response, next: NextFunction) =>
+  scanUpload(req, res, (err: unknown) => {
+    if (!err) return next();
+    const tooBig = err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE';
+    const tooMany = err instanceof multer.MulterError && (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE');
+    res.status(400).json({
+      error: tooBig ? 'A page is too large (15 MB at most).' : tooMany ? `Upload up to ${MAX_PAGES_PER_UPLOAD} pages at a time.` : 'Could not read the upload.',
+    });
+  });
 
 // Phase 9.21 — AI auto-fill of a note template from dictation
 router.post('/ai-draft', authenticateToken, requireClinicalActor, aiDraftOpd);
@@ -40,6 +55,10 @@ router.put('/my-queue/:appointmentId/assessment', authenticateToken, requireDoct
 router.post('/my-queue/:appointmentId/send-notes', authenticateToken, requireDoctor, requireClinicalActor, sendMyNotes);
 router.post('/my-queue/:appointmentId/prescription', authenticateToken, requireDoctor, requireClinicalActor, signMyPrescription);
 router.put('/my-queue/:appointmentId/prescription/:prescriptionId', authenticateToken, requireDoctor, requireClinicalActor, updateMyPrescription);
+router.get('/my-queue/:appointmentId/scans', authenticateToken, requireDoctor, listMyScans);
+router.post('/my-queue/:appointmentId/scans', authenticateToken, requireDoctor, requireClinicalActor, receiveScans, uploadMyScans);
+router.get('/my-queue/:appointmentId/scans/:pageId', authenticateToken, requireDoctor, getMyScan);
+router.delete('/my-queue/:appointmentId/scans/:pageId', authenticateToken, requireDoctor, requireClinicalActor, deleteMyScan);
 
 router.post('/', authenticateToken, requireClinicalActor, createOpdAssessment);
 // Follow-up chosen on each appointment's OPD note (Today's list label). Before /:id.

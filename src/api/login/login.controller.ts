@@ -5,6 +5,7 @@ import prisma from '../../service/prisma-client';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcrypt';
 import {
+  CHANNEL_DISPLAY_PURPOSE, CHANNEL_DISPLAY_TTL, channelDisplayNumber,
   LoginStep, PASSWORD_MAX_AGE_DAYS, SecurityError, getMfaSetup, maskEmail, nextLoginStep, normalizeEmail,
   passwordPolicyError, readChallenge, sendEmailOtp, signChallenge, verifyEmailOtp, verifyMfaCode,
 } from '../../service/account-security.service';
@@ -45,6 +46,20 @@ const generateToken = (user: any) => {
     expiresIn: process.env.JWT_EXPIRES_IN, // Token expires in 1 hour
   });
 };
+
+/**
+ * Waiting-area TV logins get a display-only token: it carries a `purpose`, so
+ * authenticateToken refuses it on every staff API, and only the channel
+ * display routes accept it — for that one channel. A leaked TV password
+ * shows the queue and nothing else. Long-lived so the TV isn't logged out
+ * daily; resetting the channel's password ends it (iat < passwordChangedAt).
+ */
+const generateChannelDisplayToken = (user: { id: number; username: string }, channel: number) =>
+  jwt.sign(
+    { id: user.id, username: user.username, purpose: CHANNEL_DISPLAY_PURPOSE, channel },
+    process.env.JWT_SECRET as string,
+    { algorithm: 'HS256', expiresIn: CHANNEL_DISPLAY_TTL },
+  );
 
 export const userLogin = async (req: Request, res: Response) => {
   try {
@@ -275,11 +290,14 @@ async function completeLogin(
   method: string,
 ) {
       const role = user.role;
-      const token = generateToken(user); // Generate JWT token
+      const displayChannel = channelDisplayNumber(user);
+      const token = displayChannel !== null
+        ? generateChannelDisplayToken(user, displayChannel)
+        : generateToken(user); // Generate JWT token
       // Activity log — every session issued, with IP / device (no token stored).
       void auditLogAs(req, { id: user.id, username: user.username, role: user.role }, {
         module: 'auth', action: 'LOGIN', entityType: 'User', entityId: user.id,
-        payload: { method, client: client ?? 'web' },
+        payload: { method, client: client ?? 'web', ...(displayChannel !== null && { channelDisplay: displayChannel }) },
       });
       const usEasternTime = moment.tz("America/New_York");
 
@@ -329,7 +347,8 @@ async function completeLogin(
       // Mobile clients get a long-lived refresh token so a 1-hour access token
       // doesn't log them out mid-shift. Web logins are unaffected (no `client`).
       let refreshToken: string | undefined;
-      if (client === 'mobile') {
+      // Never for a TV: a refresh would mint a full staff token.
+      if (client === 'mobile' && displayChannel === null) {
         refreshToken = await issueMobileRefreshToken(user.id);
       }
 
@@ -370,7 +389,8 @@ export const mobileRefresh = async (req: Request, res: Response) => {
     }
     // A deactivated account must not keep minting access tokens for the
     // remaining life of its refresh token.
-    if (user.isActive === false) {
+    // Nor may a TV channel account turn a refresh token into a staff token.
+    if (user.isActive === false || channelDisplayNumber(user) !== null) {
       await revokeAllMobileRefreshTokens(user.id);
       res.status(401).json({ error: 'Invalid or expired refresh token' });
       return;

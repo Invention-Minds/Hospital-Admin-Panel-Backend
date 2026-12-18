@@ -74,6 +74,24 @@ export const isChannelAccount = (user: Pick<User, 'role' | 'employeeId' | 'subAd
   (user.role !== 'doctor' && /C\d+/i.test(user.employeeId ?? '')) ||
   (!!user.subAdminType && CHANNEL_SUB_ADMIN_TYPES.includes(user.subAdminType));
 
+/**
+ * The waiting-area TV channel a login drives, or null. Same C<number> rule —
+ * and the same first match — as the web login's redirect to /channel/<n>
+ * (e.g. "JMRHC6" → 6). These logins get a display-only token, not a staff one.
+ */
+export const channelDisplayNumber = (user: Pick<User, 'role' | 'employeeId'>): number | null => {
+  if (user.role === 'doctor') return null;
+  const m = /C(\d+)/i.exec(user.employeeId ?? '');
+  if (!m) return null;
+  const n = parseInt(m[1], 10);
+  return Number.isInteger(n) && n > 0 ? n : null;
+};
+
+/** JWT `purpose` of a channel display token — refused by authenticateToken. */
+export const CHANNEL_DISPLAY_PURPOSE = 'channel_display';
+/** A TV stays signed in this long; resetting its password ends it sooner. */
+export const CHANNEL_DISPLAY_TTL = '90d';
+
 export const requiresMfa = (user: Pick<User, 'role' | 'employeeId' | 'subAdminType'>): boolean =>
   MFA_ROLES.includes(user.role) && !isChannelAccount(user);
 

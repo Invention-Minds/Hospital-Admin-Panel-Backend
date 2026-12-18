@@ -79,6 +79,12 @@ model Doctor {
   // Daily arrival, marked from Doctor Availability.
   attendance DoctorAttendance[]
 
+  // Research case studies — when true, case studies are auto-built from this
+  // doctor's OPD visits / admissions (see src/service/research-case-sync.ts).
+  // researchEnabledAt bounds the backfill window.
+  isResearchDoctor  Boolean   @default(false)
+  researchEnabledAt DateTime?
+
   @@index([departmentId], map: "Doctor_departmentId_fkey")
   @@index([userId], map: "Doctor_userId_fkey")
 }
@@ -155,6 +161,10 @@ model User {
   passwordChangedAt DateTime?
   totpSecret        String?   @db.Text
   totpEnabledAt     DateTime?
+
+  // Research committee member — sees every finalised case study (any role).
+  // A dedicated committee login is a sub_admin with subAdminType 'Research Committee'.
+  isResearchCommittee Boolean @default(false)
 
   doctors             Doctor[]                 @relation("DoctorUser")
   emailOtps           UserEmailOtp[]
@@ -5108,14 +5118,14 @@ model DietPlan {
 
 // MealOrder — one row per (admission, meal-time, scheduled date).
 model MealOrder {
-  id             String       @id @default(uuid())
+  id             String          @id @default(uuid())
   admissionId    String
   dietPlanId     String
-  dietPlan       DietPlan     @relation(fields: [dietPlanId], references: [id], onDelete: Cascade)
+  dietPlan       DietPlan        @relation(fields: [dietPlanId], references: [id], onDelete: Cascade)
   mealTimeSlotId String
-  mealTimeSlot   MealTimeSlot @relation(fields: [mealTimeSlotId], references: [id])
+  mealTimeSlot   MealTimeSlot    @relation(fields: [mealTimeSlotId], references: [id])
   mealMasterId   String?
-  meal           MealMaster?  @relation(fields: [mealMasterId], references: [id])
+  meal           MealMaster?     @relation(fields: [mealMasterId], references: [id])
   // The dishes on this tray (from the meal, after any swaps).
   items          MealOrderItem[]
 
@@ -8131,4 +8141,76 @@ model MobilePushLog {
 
   @@index([userId, sentAt])
   @@index([kind, sentAt])
+}
+
+// ─── Research case studies ───────────────────────────────────────────────────
+// Auto-built for research doctors (Doctor.isResearchDoctor) from their OPD
+// visits, follow-ups and IPD admissions/discharges. One case = one patient's
+// episode with one doctor. Lifecycle:
+//   ONGOING   — follow-up advised, waiting for the next visit / due date
+//   READY     — episode closed (no further follow-up, follow-up missed past the
+//               grace period, discharged, or doctor pressed "Generate now");
+//               AI draft is generated for READY cases
+//   FINAL     — doctor reviewed + finalised; visible to the research committee
+//   DISMISSED — doctor chose not to keep it
+model ResearchCase {
+  id         String  @id @default(uuid())
+  doctorId   Int
+  // Patient key: Appointment.prnNumber / IpdAdmission.prn as text, else OPDAssessment.uhId.
+  patientKey String
+  department String?
+  // De-identified demographics snapshot (age band like '40-49', gender).
+  ageBand    String?
+  gender     String?
+
+  status      String  @default("ONGOING") // ONGOING | READY | FINAL | DISMISSED
+  // IMPROVED | SAME | WORSE | LOST_TO_FOLLOWUP | DISCHARGED | EXPIRED | UNKNOWN
+  outcome     String?
+  closeReason String? // NO_FURTHER_FOLLOWUP | FOLLOWUP_MISSED | DISCHARGED | MANUAL
+
+  startedAt   DateTime
+  lastVisitAt DateTime
+  nextDueAt   DateTime? // expected follow-up date while ONGOING
+  closedAt    DateTime?
+  visitCount  Int       @default(1)
+
+  title          String? @db.VarChar(300)
+  diagnosisText  String? @db.Text // diagnosis as written by the doctor (latest)
+  icdCodes       String? @db.Text // JSON [{ code, description }] confirmed by the doctor
+  icdSuggestions String? @db.Text // JSON [{ code, description }] from master, AI-picked
+  sections       String? @db.LongText // JSON { presentation, history, examination, investigations, diagnosis, treatment, progress, outcome, followUp, discussion, learningPoints }
+
+  aiStatus    String    @default("NONE") // NONE | DRAFTED | FAILED
+  aiDraftedAt DateTime?
+  aiModel     String?
+  aiError     String?   @db.Text
+
+  finalizedAt   DateTime?
+  finalizedById Int?
+  dismissedAt   DateTime?
+  dismissedById Int?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  updatedById   Int?
+
+  encounters ResearchCaseEncounter[]
+
+  @@index([doctorId, status])
+  @@index([status])
+  @@index([patientKey])
+}
+
+// The visits / admissions that make up a case. sourceType+sourceId is unique so
+// the sync is idempotent and an encounter belongs to at most one case.
+model ResearchCaseEncounter {
+  id         String       @id @default(uuid())
+  caseId     String
+  sourceType String // OPD | IPD
+  sourceId   String // OPDAssessment.id (as text) | IpdAdmission.id
+  occurredAt DateTime
+  createdAt  DateTime     @default(now())
+  case       ResearchCase @relation(fields: [caseId], references: [id], onDelete: Cascade)
+
+  @@unique([sourceType, sourceId])
+  @@index([caseId])
 }
