@@ -448,14 +448,28 @@ export async function renderOpdNotePdf(input: {
     heading(label);
     body(v.trim());
   }
-  function labelled(k: string, v: string) {
+  /** Label + value on one line. `kw` is the label column width (default 50pt);
+   *  the next row starts below whichever of the two wrapped taller, so long
+   *  labels (e.g. "External Auditory Canal (EAC)") never overlap the next row. */
+  function labelled(k: string, v: string, kw = 50) {
+    doc.font('B').fontSize(9.5);
+    const kh = doc.heightOfString(k, { width: kw });
     doc.font('R').fontSize(10);
-    room(Math.min(doc.heightOfString(v, { width: W - 60 }), 50) + 4);
+    const vh = doc.heightOfString(v.trim() || ' ', { width: W - kw - 6 });
+    room(Math.min(Math.max(kh, vh), 80) + 4);
     const y = doc.y;
-    doc.font('B').fontSize(9.5).fillColor(MUTED).text(k, X0, y, { width: 50 });
-    doc.font('R').fontSize(10).fillColor(INK).text(v.trim(), X0 + 56, y, { width: W - 56 });
+    doc.font('B').fontSize(9.5).fillColor(MUTED).text(k, X0, y, { width: kw });
+    const kBottom = doc.y;
+    doc.font('R').fontSize(10).fillColor(INK).text(v.trim(), X0 + kw + 6, y, { width: W - kw - 6 });
+    doc.y = Math.max(kBottom, doc.y);
     doc.x = X0;
     doc.moveDown(0.25);
+  }
+  /** Label column for a table field: fits its longest row label, 50–160pt. */
+  function rowLabelWidth(rows: string[]): number {
+    doc.font('B').fontSize(9.5);
+    const widest = rows.reduce((m, r) => Math.max(m, doc.widthOfString(r)), 0);
+    return Math.min(160, Math.max(50, Math.ceil(widest) + 4));
   }
   /** Vaccination section — the immunisation card's columns, styled like the medicines table. */
   function vaccinationTable(rows: string[][]) {
@@ -495,9 +509,10 @@ export async function renderOpdNotePdf(input: {
     if (f.type === 'table') {
       const data = (raw && typeof raw === 'object' ? raw : {}) as Record<string, Record<string, unknown>>;
       labelledTitle(f.label);
+      const kw = rowLabelWidth(f.rows ?? []);
       for (const r of f.rows ?? []) {
         const cells = (f.columns ?? []).map((c) => `${c}: ${data[r]?.[c] == null || data[r]?.[c] === '' ? '—' : String(data[r][c])}`);
-        labelled(r, cells.join('    '));
+        labelled(r, cells.join('    '), kw);
       }
       doc.moveDown(0.3);
     } else if (f.type === 'handwritten' && typeof raw === 'string' && raw.startsWith('data:image')) {
