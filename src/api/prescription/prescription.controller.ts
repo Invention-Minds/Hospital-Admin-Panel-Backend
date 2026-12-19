@@ -320,17 +320,24 @@ export const saveFavoriteTablet = async (req: Request, res: Response) => {
 
     console.log('Received favorites:', favorites);
     
-    const created = await prisma.favoriteTablet.createMany({
-      data: favorites.map(fav => ({
-        userId: fav.userId,
-        tabletId: fav.tabletId,
-        frequency: fav.frequency,
-        duration: fav.duration,
-        instructions: fav.instructions,
-      })),
-      skipDuplicates: true,
-    });
-    
+    // Upsert, not createMany+skipDuplicates: re-starring a medicine (or
+    // editing it in the Favorites popup) must refresh its saved
+    // frequency / duration / instructions instead of silently keeping the old ones.
+    await prisma.$transaction(
+      favorites.map((fav: any) => {
+        const dosing = {
+          frequency: fav.frequency ?? null,
+          duration: fav.duration ?? null,
+          instructions: fav.instructions ?? null,
+        };
+        return prisma.favoriteTablet.upsert({
+          where: { userId_tabletId: { userId: String(fav.userId), tabletId: Number(fav.tabletId) } },
+          create: { userId: String(fav.userId), tabletId: Number(fav.tabletId), ...dosing },
+          update: dosing,
+        });
+      }),
+    );
+
 
     res.status(200).json({ message: 'Favorites saved successfully' });
 
