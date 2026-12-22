@@ -53,8 +53,6 @@ describe('trimForMobile', () => {
     date: '2026-12-17',
     footfallToday: { total: 3, opd: 2, ipd: 1, er: 0, dayCare: 0 },
     bedOccupancy: { total: 10, occupied: 5, percent: 50 },
-    revenue: { today: 0, mtd: 0 },
-    departmentRevenueMix: [],
     discharges: { completed: 1, pending: 0 },
     otUtilization: { scheduledCases: 0, plannedMinutes: 0, actualMinutes: 0, utilizationPercent: null },
     activeEmergencies: { total: 9, red: 1 },
@@ -68,7 +66,6 @@ describe('trimForMobile', () => {
     admissionsVsDischarges30d: [],
     losDistribution: [],
     hospitalDemographics: { gender: [], ageBands: [] },
-    revenueTrend30d: [],
     erTriageToday: [],
   };
   const extras: MobileExtras = {

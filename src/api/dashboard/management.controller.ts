@@ -57,16 +57,35 @@ export const istClock = (date: string): DayClock => ({
 export type ManagementSummary = Awaited<ReturnType<typeof buildManagementSummary>>;
 
 /**
- * GET /api/dashboard/management/summary?date=YYYY-MM-DD
+ * Only a real calendar date, not in the future and at most a year back
+ * (hospital time). Empty means today. Null when the date is not allowed.
+ */
+export function dashboardDate(raw: unknown, now = moment().tz(TZ)): string | null {
+  const today = now.format('YYYY-MM-DD');
+  if (raw == null || raw === '') return today;
+  const s = String(raw);
+  const m = moment.tz(s, 'YYYY-MM-DD', true, TZ);
+  if (!m.isValid() || s > today || m.isBefore(now.clone().subtract(366, 'days'), 'day')) return null;
+  return s;
+}
+
+/**
+ * GET /api/dashboard/management/summary?date=YYYY-MM-DD (default: today)
  *
- * Hospital-wide snapshot for admin / manager dashboards. Aggregates today's
- * footfall across all modules, bed-occupancy, revenue, OT utilization, plus
- * a 30-day trend and an alerts feed for governance items (LAMA/DAMA, open
- * MLCs, HMIS sync failures). Single round-trip.
+ * Hospital-wide snapshot for the management dashboard (Management + super
+ * admin, enforced at the route). Footfall across all modules, bed occupancy,
+ * OT utilization, a 30-day trend ending on the chosen day and an alerts feed
+ * for governance items (LAMA/DAMA, open MLCs, HMIS sync failures). Counted in
+ * hospital time (IST). No money: billing lives in the HMIS, not DocMinds.
  */
 export const getManagementSummary = async (req: Request, res: Response): Promise<void> => {
   try {
-    res.json(await buildManagementSummary((req.query.date as string | undefined) || serverClock.today(), serverClock));
+    const date = dashboardDate(req.query.date);
+    if (!date) {
+      res.status(400).json({ error: 'Pick a date from the last year, not in the future (YYYY-MM-DD).' });
+      return;
+    }
+    res.set('Cache-Control', 'private, no-store').json(await buildManagementSummary(date, istClock(date)));
   } catch (err) {
     console.error('[dashboard.management.summary] error:', err);
     res.status(500).json({ error: 'Failed to load management summary' });
@@ -82,7 +101,6 @@ export async function buildManagementSummary(dateParam: string, clock: DayClock)
     const todayStart = startOfDay(dateParam);
     const todayEnd = endOfDay(dateParam);
     const thirtyDaysAgo = daysAgoYmd(29);
-    const monthStart = clock.firstOfMonth();
 
     // ─── Today's footfall (4-way split) ─────────────────────────────────
     const [opdCount, ipdAdmits, erCount, dayCareCount] = await Promise.all([
@@ -115,31 +133,6 @@ export async function buildManagementSummary(dateParam: string, clock: DayClock)
       occupied: occupiedBeds,
       percent: totalBeds > 0 ? Math.round((occupiedBeds / totalBeds) * 100) : null,
     };
-
-    // ─── Revenue (today + MTD) from RevenueRollup ──────────────────────
-    const [todayRevenueRows, mtdRevenueRows] = await Promise.all([
-      prisma.revenueRollup.findMany({
-        where: { date: dateParam },
-        select: { totalAmount: true, departmentName: true, serviceType: true },
-      }),
-      prisma.revenueRollup.findMany({
-        where: { date: { gte: monthStart, lte: dateParam } },
-        select: { totalAmount: true },
-      }),
-    ]);
-    const revenueToday = todayRevenueRows.reduce((s, r) => s + (r.totalAmount || 0), 0);
-    const revenueMtd = mtdRevenueRows.reduce((s, r) => s + (r.totalAmount || 0), 0);
-
-    // Department revenue mix (today). Empty if no rollups yet.
-    const deptMap = new Map<string, number>();
-    for (const r of todayRevenueRows) {
-      const k = r.departmentName || 'Unspecified';
-      deptMap.set(k, (deptMap.get(k) || 0) + (r.totalAmount || 0));
-    }
-    const departmentRevenueMix = Array.from(deptMap.entries())
-      .map(([name, value]) => ({ name, value }))
-      .sort((a, b) => b.value - a.value)
-      .slice(0, 8);
 
     // ─── Discharges today (completed vs pending sign-off) ──────────────
     const [dischargesCompleted, dischargesPending] = await Promise.all([
@@ -192,8 +185,10 @@ export async function buildManagementSummary(dateParam: string, clock: DayClock)
     };
 
     // ─── Active emergencies (red triage subcount) ──────────────────────
+    // Still open and arrived in the last 24 hours — older cases nobody closed
+    // would otherwise inflate it. Same rule as the app's "ER now".
     const activeErs = await prisma.emergency.findMany({
-      where: { status: { in: ['arrived', 'stabilized'] } },
+      where: { status: { in: ['arrived', 'stabilized'] }, createdAt: { gte: new Date(Date.now() - 24 * 3600_000) } },
       select: { triageCategory: true },
     });
     const activeEmergencies = {
@@ -456,22 +451,6 @@ export async function buildManagementSummary(dateParam: string, clock: DayClock)
       ageBands: Object.entries(ageBuckets).map(([band, count]) => ({ band, count })),
     };
 
-    // ─── Revenue trend (last 30d, sum across departments per day) ──────
-    const revenueRows = await prisma.revenueRollup.findMany({
-      where: { date: { gte: thirtyDaysAgo, lte: dateParam } },
-      select: { date: true, totalAmount: true },
-    });
-    const revByDate = new Map<string, number>();
-    for (let i = 29; i >= 0; i--) revByDate.set(daysAgoYmd(i), 0);
-    for (const r of revenueRows) {
-      const cur = revByDate.get(r.date);
-      if (cur !== undefined) revByDate.set(r.date, cur + (r.totalAmount || 0));
-    }
-    const revenueTrend30d = Array.from(revByDate.entries()).map(([date, amount]) => ({
-      date,
-      amount,
-    }));
-
     // ─── ER triage donut for today ─────────────────────────────────────
     const erToday = await prisma.emergency.findMany({
       where: { createdAt: { gte: todayStart, lte: todayEnd } },
@@ -491,8 +470,6 @@ export async function buildManagementSummary(dateParam: string, clock: DayClock)
       date: dateParam,
       footfallToday,
       bedOccupancy,
-      revenue: { today: revenueToday, mtd: revenueMtd },
-      departmentRevenueMix,
       discharges: { completed: dischargesCompleted, pending: dischargesPending },
       otUtilization,
       activeEmergencies,
@@ -503,7 +480,6 @@ export async function buildManagementSummary(dateParam: string, clock: DayClock)
       admissionsVsDischarges30d,
       losDistribution,
       hospitalDemographics,
-      revenueTrend30d,
       erTriageToday,
     };
   }

@@ -28,10 +28,13 @@ import {
 import { getMlc, upsertMlc } from "./mlc.controller";
 import { getLama, upsertLama, getDama, upsertDama } from "./ama.controller";
 import { authenticateToken } from "../../middleware/middleware";
+import { getErBoard } from "./er-mobile.controller";
 
 const router = express.Router();
 
 // Specific paths BEFORE /:id to avoid collision
+// Mobile app ER board (open cases, red first).
+router.get("/mobile/board", authenticateToken, getErBoard);
 router.get("/by-date", authenticateToken, getEmergencyByDate);
 router.get("/queue/pending", authenticateToken, getEmergencyQueue);
 router.get("/stats", authenticateToken, getEmergencyStats);

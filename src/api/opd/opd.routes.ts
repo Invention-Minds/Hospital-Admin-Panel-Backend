@@ -21,7 +21,7 @@ import {
   signMyPrescription,
   updateMyPrescription,
 } from './doctor-opd-mobile.controller';
-import { deleteMyScan, getMyScan, listMyScans, uploadMyScans } from './opd-scans.controller';
+import { deleteMyScan, getMyScan, getVisitScan, listMyScans, listVisitScans, uploadMyScans } from './opd-scans.controller';
 import { MAX_PAGE_BYTES, MAX_PAGES_PER_UPLOAD } from './opd-scans';
 import { authenticateToken } from '../../middleware/middleware';
 import { requireDoctor } from '../../middleware/require-doctor';
@@ -59,6 +59,9 @@ router.get('/my-queue/:appointmentId/scans', authenticateToken, requireDoctor, l
 router.post('/my-queue/:appointmentId/scans', authenticateToken, requireDoctor, requireClinicalActor, receiveScans, uploadMyScans);
 router.get('/my-queue/:appointmentId/scans/:pageId', authenticateToken, requireDoctor, getMyScan);
 router.delete('/my-queue/:appointmentId/scans/:pageId', authenticateToken, requireDoctor, requireClinicalActor, deleteMyScan);
+// Web OPD note: view the scanned pages (read-only; uploads stay in the app).
+router.get('/visit/:appointmentId/scans', authenticateToken, listVisitScans);
+router.get('/visit/:appointmentId/scans/:pageId', authenticateToken, getVisitScan);
 
 router.post('/', authenticateToken, requireClinicalActor, createOpdAssessment);
 // Follow-up chosen on each appointment's OPD note (Today's list label). Before /:id.

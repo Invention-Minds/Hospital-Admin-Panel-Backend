@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import moment from 'moment-timezone';
 import prisma from '../../service/prisma-client';
-import { buildManagementSummary, istClock, type DayClock, type ManagementSummary } from './management.controller';
+import { buildManagementSummary, dashboardDate, istClock, type DayClock, type ManagementSummary } from './management.controller';
 
 // Management dashboard for the mobile app. Built on the web's
 // /management/summary numbers, counted in hospital time (IST), limited to
@@ -44,15 +44,8 @@ export type MobileManagementSummary = Pick<
 > &
   Omit<MobileExtras, 'extraAlerts'> & { alerts: MobileAlert[]; generatedAt: string; isToday: boolean };
 
-/** Only a real calendar date, not in the future and at most a year back. Null otherwise. */
-export function mobileDashboardDate(raw: unknown, now = moment().tz(TZ)): string | null {
-  const today = now.format('YYYY-MM-DD');
-  if (raw == null || raw === '') return today;
-  const s = String(raw);
-  const m = moment.tz(s, 'YYYY-MM-DD', true, TZ);
-  if (!m.isValid() || s > today || m.isBefore(now.clone().subtract(366, 'days'), 'day')) return null;
-  return s;
-}
+/** Kept for the app endpoint and its tests: same rule as the web summary. */
+export const mobileDashboardDate = dashboardDate;
 
 /** Net Promoter Score from 0–10 answers: % promoters (9–10) − % detractors (0–6). Null with no answers. */
 export function npsOf(scores: number[]): { nps: number | null; promoters: number; detractors: number } {

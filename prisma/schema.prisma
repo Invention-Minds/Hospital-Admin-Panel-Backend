@@ -8214,3 +8214,41 @@ model ResearchCaseEncounter {
   @@unique([sourceType, sourceId])
   @@index([caseId])
 }
+
+// A medicine a doctor told a nurse to give (IPD or ER), entered by the nurse
+// under the doctor's name. It takes effect at once — the IPD prescription /
+// ER treatment row is created with it — and the named doctor approves or
+// rejects it afterwards. Rejecting stops the IPD prescription.
+model NurseMedOrder {
+  id                   String    @id @default(uuid())
+  setting              String // ipd | er
+  admissionId          String? // IpdAdmission.id (ipd)
+  emergencyId          Int? // Emergency.id (er)
+  ipdPrescriptionId    String?   @unique // the IpdPrescription it created (ipd)
+  emergencyTreatmentId Int?      @unique // the EmergencyTreatment it created (er)
+  patientLabel         String? // name · PRN at entry, for the approval list
+  doctorId             Int // Doctor.id — the doctor who said to give it
+  doctorName           String
+  enteredById          Int // User.id — the nurse
+  enteredBy            String
+  enteredAt            DateTime  @default(now())
+  drug                 String
+  dose                 String
+  route                String
+  frequency            String?
+  duration             String?
+  instructions         String?   @db.Text
+  status               String    @default("pending") // pending | approved | rejected
+  decidedAt            DateTime?
+  decidedById          Int?
+  decidedBy            String?
+  rejectReason         String?   @db.Text
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@index([doctorId, status])
+  @@index([status, enteredAt])
+  @@index([enteredById])
+  @@index([admissionId])
+  @@index([emergencyId])
+}

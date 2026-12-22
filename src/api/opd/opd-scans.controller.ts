@@ -4,6 +4,7 @@ import moment from 'moment-timezone';
 import sharp from 'sharp';
 import { auditLog } from '../../service/app-audit';
 import { allowedType, IMAGE_TYPES } from '../../service/upload-safety';
+import prisma from '../../service/prisma-client';
 import { loadOwnAppointment } from './doctor-opd-mobile.controller';
 import { deleteScan, listScans, MAX_PAGES_PER_VISIT, saveScan, scanFile } from './opd-scans';
 
@@ -70,27 +71,33 @@ export const uploadMyScans = async (req: Request, res: Response): Promise<void> 
  * GET /api/opd/my-queue/:appointmentId/scans/:pageId[?size=thumb] — one page.
  * `no-store` so neither the phone nor a proxy keeps a copy.
  */
+/** Send one page (or its thumbnail) with no-store headers. False if it is not there. */
+async function sendPage(req: Request, res: Response, appointmentId: number): Promise<boolean> {
+  const f = scanFile(appointmentId, String(req.params.pageId ?? ''));
+  if (!f) {
+    res.status(404).json({ error: 'Page not found' });
+    return false;
+  }
+  res.set('Cache-Control', 'no-store, private');
+  res.set('X-Content-Type-Options', 'nosniff');
+  if (req.query.size === 'thumb') {
+    try {
+      const thumb = await sharp(f.filePath).rotate().resize({ width: THUMB_WIDTH, withoutEnlargement: true }).jpeg({ quality: 70 }).toBuffer();
+      res.type('image/jpeg').send(thumb);
+      return true;
+    } catch {
+      // A format sharp can't read here (e.g. HEIC without libheif): send the page itself.
+    }
+  }
+  res.type(f.contentType).send(fs.readFileSync(f.filePath));
+  return true;
+}
+
 export const getMyScan = async (req: Request, res: Response): Promise<void> => {
   try {
     const own = await loadOwnAppointment(req, res);
     if (!own) return;
-    const f = scanFile(own.appt.id, String(req.params.pageId ?? ''));
-    if (!f) {
-      res.status(404).json({ error: 'Page not found' });
-      return;
-    }
-    res.set('Cache-Control', 'no-store, private');
-    res.set('X-Content-Type-Options', 'nosniff');
-    if (req.query.size === 'thumb') {
-      try {
-        const thumb = await sharp(f.filePath).rotate().resize({ width: THUMB_WIDTH, withoutEnlargement: true }).jpeg({ quality: 70 }).toBuffer();
-        res.type('image/jpeg').send(thumb);
-        return;
-      } catch {
-        // A format sharp can't read here (e.g. HEIC without libheif): send the page itself.
-      }
-    }
-    res.type(f.contentType).send(fs.readFileSync(f.filePath));
+    await sendPage(req, res, own.appt.id);
   } catch (error) {
     console.error('[opd:scans:get] failed:', error);
     res.status(500).json({ error: 'Failed to load the page' });
@@ -125,5 +132,60 @@ export const deleteMyScan = async (req: Request, res: Response): Promise<void> =
   } catch (error) {
     console.error('[opd:scans:delete] failed:', error);
     res.status(500).json({ error: 'Failed to remove the page' });
+  }
+};
+
+// ── Web panel: read-only view of the scanned pages on the OPD note ──────────
+// Uploading and removing stay in the doctor's app. Any doctor (continuity of
+// care, like the typed OPD note) and super admins may view; every view is audited.
+
+const WEB_VIEWERS = ['doctor', 'super_admin'];
+
+export function canViewVisitScans(role: unknown): boolean {
+  return typeof role === 'string' && WEB_VIEWERS.includes(role);
+}
+
+/** Checks the viewer and the visit; replies and returns null when not allowed. */
+async function loadVisitForView(req: Request, res: Response): Promise<number | null> {
+  if (!canViewVisitScans((req as Request & { user?: { role?: string } }).user?.role)) {
+    res.status(403).json({ error: 'Only doctors can view the scanned OPD note' });
+    return null;
+  }
+  const id = Number(req.params.appointmentId);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid appointment id' });
+    return null;
+  }
+  const appt = await prisma.appointment.findUnique({ where: { id }, select: { id: true } });
+  if (!appt) {
+    res.status(404).json({ error: 'Appointment not found' });
+    return null;
+  }
+  return appt.id;
+}
+
+/** GET /api/opd/visit/:appointmentId/scans — the visit's pages (web, read-only). */
+export const listVisitScans = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = await loadVisitForView(req, res);
+    if (id === null) return;
+    const pages = listScans(id);
+    if (pages.length) await auditLog(req, { module: 'opd-scans', action: 'VIEW', entityType: 'Appointment', entityId: id, payload: { pages: pages.length, via: 'web' } });
+    res.status(200).json({ data: pages });
+  } catch (error) {
+    console.error('[opd:scans:web-list] failed:', error);
+    res.status(500).json({ error: 'Failed to load the scanned pages' });
+  }
+};
+
+/** GET /api/opd/visit/:appointmentId/scans/:pageId[?size=thumb] — one page (web, read-only). */
+export const getVisitScan = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = await loadVisitForView(req, res);
+    if (id === null) return;
+    await sendPage(req, res, id);
+  } catch (error) {
+    console.error('[opd:scans:web-get] failed:', error);
+    res.status(500).json({ error: 'Failed to load the page' });
   }
 };
