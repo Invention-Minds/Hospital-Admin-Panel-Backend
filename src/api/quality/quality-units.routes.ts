@@ -2,7 +2,7 @@ import express from 'express';
 import { authenticateToken } from '../../middleware/middleware';
 import { requireQualityTeam } from '../_shared/quality-roles';
 import {
-  listUnits, createUnit, updateUnit, setUnitMappings, importSpecialties, mappingSources,
+  listUnits, createUnit, updateUnit, setUnitMappings, setUnitExecutives, importSpecialties, mappingSources,
   getEscalationMatrix, setEscalationLadder, triggerEscalationSweep,
 } from './quality-units.controller';
 import {
@@ -29,5 +29,6 @@ router.put('/complaint-sla/:ruleId', authenticateToken, requireQualityTeam, upda
 router.delete('/complaint-sla/:ruleId', authenticateToken, requireQualityTeam, deleteComplaintSlaRule);
 router.put('/:id', authenticateToken, requireQualityTeam, updateUnit);
 router.put('/:id/mappings', authenticateToken, requireQualityTeam, setUnitMappings);
+router.put('/:id/executives', authenticateToken, requireQualityTeam, setUnitExecutives);
 
 export default router;

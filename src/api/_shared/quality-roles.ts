@@ -2,7 +2,7 @@ import type { Prisma } from '@prisma/client';
 import prisma from '../../service/prisma-client';
 import { requireRole } from '../../middleware/require-role';
 import { NURSING_SUPERINTENDENT } from './nursing-roles';
-import { QUALITY_EXECUTIVES, unitIdsHeadedBy } from '../../service/quality-escalation';
+import { QUALITY_EXECUTIVES, unitIdsVisibleTo } from '../../service/quality-escalation';
 
 /**
  * Single source of truth for who may do what in the Incident + Quality modules.
@@ -22,6 +22,10 @@ import { QUALITY_EXECUTIVES, unitIdsHeadedBy } from '../../service/quality-escal
  *     unit HOD / deputy ............... view + triage / investigate / CAPA for
  *                                       their HospitalUnit(s); closing stays
  *                                       with the incident manager
+ *     unit executive .................. view every case of their unit(s), attach
+ *                                       evidence, complete own CAPA actions;
+ *                                       no status / assign / CAPA decisions
+ *                                       (complaints: acts when assigned)
  *     view all (read-only) ............ QUALITY_EXECUTIVES (Medical
  *                                       Superintendent / Director, CEO)
  *
@@ -110,8 +114,8 @@ export const incidentReadScope = async (userId: number | undefined): Promise<Pri
   const isDeptViewer = u.role === 'admin' || u.subAdminType === NURSING_SUPERINTENDENT;
   if (isDeptViewer && u.department?.trim()) or.push({ department: u.department.trim() });
   if (u.subAdminType === NURSING_SUPERINTENDENT) or.push({ ward: { not: null } });
-  const headed = await unitIdsHeadedBy(userId);
-  if (headed.length > 0) or.push({ unitId: { in: headed } });
+  const units = await unitIdsVisibleTo(userId); // HOD, deputy or executive
+  if (units.length > 0) or.push({ unitId: { in: units } });
   return { OR: or };
 };
 
@@ -139,7 +143,7 @@ export const complaintReadScope = async (userId: number | undefined): Promise<Pr
   const isDeptViewer = u.role === 'admin' || u.subAdminType === NURSING_SUPERINTENDENT;
   if (isDeptViewer && u.department?.trim()) or.push({ department: u.department.trim() });
   if (u.subAdminType === NURSING_SUPERINTENDENT) or.push({ admissionId: { not: null } });
-  const headed = await unitIdsHeadedBy(userId);
-  if (headed.length > 0) or.push({ unitId: { in: headed } });
+  const units = await unitIdsVisibleTo(userId); // HOD, deputy or executive
+  if (units.length > 0) or.push({ unitId: { in: units } });
   return { OR: or };
 };

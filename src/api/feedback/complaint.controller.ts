@@ -9,7 +9,7 @@ import {
 } from '../../service/incident-complaint-link';
 import { complaintReadScope, isComplaintHandler } from '../_shared/quality-roles';
 import {
-  assertUnit, resolveUnitId, isHodOfUnit, unitHeadUserIds, caseUnitSummary, escalationTimeline,
+  assertUnit, resolveUnitId, isHodOfUnit, unitHeadUserIds, unitExecutiveUserIds, caseUnitSummary, escalationTimeline,
 } from '../../service/quality-escalation';
 import { COMPLAINT_CATEGORIES, isComplaintCategory, complaintDueAt, resolveComplaintSla } from '../../service/complaint-sla';
 
@@ -114,10 +114,10 @@ export async function complaintPermissions(
   return { canUpdateStatus: isAssignee, canAssign: false, canChangeUnit: false };
 }
 
-/** "New complaint" bell to the owning unit's HOD / deputy (handlers see the inbox). */
+/** "New complaint" bell to the owning unit's HOD / deputy / executives (handlers see the inbox). */
 export async function notifyComplaintRaised(c: { id: string; code: string; severity: string; unitId: number | null }): Promise<void> {
   try {
-    const heads = await unitHeadUserIds(c.unitId);
+    const heads = [...new Set([...(await unitHeadUserIds(c.unitId)), ...(await unitExecutiveUserIds(c.unitId))])];
     if (heads.length === 0) return;
     await prisma.notification.createMany({
       data: heads.map((userId) => ({

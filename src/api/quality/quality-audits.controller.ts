@@ -4,7 +4,7 @@ import type { Prisma } from '@prisma/client';
 import prisma from '../../service/prisma-client';
 import { auditLog } from '../../service/app-audit';
 import { isIncidentManager, QUALITY_VIEWER } from '../_shared/quality-roles';
-import { QUALITY_EXECUTIVES, unitIdsHeadedBy, unitHeadUserIds, assertUnit } from '../../service/quality-escalation';
+import { QUALITY_EXECUTIVES, unitIdsHeadedBy, unitIdsWithExecutive, unitHeadUserIds, assertUnit } from '../../service/quality-escalation';
 import { incidentManagerUserIds } from '../incident/incident.controller';
 import { AUDIT_BACKED_INDICATORS } from './quality-indicator-auto-source';
 import { AUDIT_STARTER_LIBRARY } from '../../service/audit-starter-library';
@@ -103,9 +103,11 @@ export interface AuditPermissions {
 async function runPermissions(userId: number | undefined, run: { unitId: number | null; auditorId: number | null; status: string }): Promise<AuditPermissions> {
   const manager = await isManager(userId);
   const hod = typeof userId === 'number' && run.unitId != null && (await unitIdsHeadedBy(userId)).includes(run.unitId);
+  // Unit executives conduct their unit's audits; scheduling and actions stay with the HOD.
+  const executive = !hod && typeof userId === 'number' && run.unitId != null && (await unitIdsWithExecutive(userId)).includes(run.unitId);
   const open = OPEN_RUN.includes(run.status);
   return {
-    canConduct: open && (manager || hod || (run.auditorId != null && run.auditorId === userId)),
+    canConduct: open && (manager || hod || executive || (run.auditorId != null && run.auditorId === userId)),
     canManage: open && (manager || hod),
     canManageActions: run.status === 'completed' && (manager || hod),
   };
@@ -115,12 +117,13 @@ async function runPermissions(userId: number | undefined, run: { unitId: number 
 async function runReadScope(userId: number | undefined) {
   if (await isReader(userId)) return null;
   if (typeof userId !== 'number') return { id: '__none__' };
-  const headed = await unitIdsHeadedBy(userId);
+  const [headed, exec] = await Promise.all([unitIdsHeadedBy(userId), unitIdsWithExecutive(userId)]);
+  const units = [...new Set([...headed, ...exec])];
   return {
     OR: [
       { auditorId: userId },
       { createdById: userId },
-      ...(headed.length ? [{ unitId: { in: headed } }] : []),
+      ...(units.length ? [{ unitId: { in: units } }] : []),
       { actions: { some: { ownerId: userId } } },
     ],
   };

@@ -12,7 +12,7 @@ import {
   QUALITY_MANAGER,
   SENIOR_MANAGEMENT,
 } from '../_shared/quality-roles';
-import { escalationTimeline, QUALITY_EXECUTIVES, unitIdsHeadedBy } from '../../service/quality-escalation';
+import { escalationTimeline, QUALITY_EXECUTIVES, unitIdsHeadedBy, unitIdsWithExecutive } from '../../service/quality-escalation';
 import { createComplaint } from '../feedback/complaint.controller';
 
 // Management mobile app — Quality. The web endpoints (/api/incidents,
@@ -38,6 +38,8 @@ type Me = {
   isComplaintHandler: boolean;
   canViewFeedback: boolean;
   hodUnitIds: number[];
+  /** Units where the user is a unit executive (sees the cases, conducts audits; no HOD actions). */
+  executiveUnitIds: number[];
   canSeeQuality: boolean;
 };
 
@@ -50,7 +52,9 @@ async function loadMe(req: Request): Promise<Me | null> {
 export async function qualityCapabilitiesFor(userId: number): Promise<Me | null> {
   const u = await prisma.user.findUnique({ where: { id: userId }, select: { role: true, adminType: true, subAdminType: true } });
   if (!u) return null;
-  const [isManager, isHandler, hodUnitIds] = await Promise.all([isIncidentManager(userId), isComplaintHandler(userId), unitIdsHeadedBy(userId)]);
+  const [isManager, isHandler, hodUnitIds, executiveUnitIds] = await Promise.all([
+    isIncidentManager(userId), isComplaintHandler(userId), unitIdsHeadedBy(userId), unitIdsWithExecutive(userId),
+  ]);
   const viewerAdmin = u.role === 'admin' && !!u.adminType && [QUALITY_MANAGER, ...SENIOR_MANAGEMENT].includes(u.adminType);
   const executive = u.role === 'admin' && !!u.adminType && QUALITY_EXECUTIVES.includes(u.adminType);
   const canViewFeedback = u.role === 'super_admin' || viewerAdmin || u.subAdminType === PATIENT_RELATIONS;
@@ -63,7 +67,9 @@ export async function qualityCapabilitiesFor(userId: number): Promise<Me | null>
     isComplaintHandler: isHandler,
     canViewFeedback,
     hodUnitIds,
-    canSeeQuality: isManager || isHandler || canViewFeedback || executive || hodUnitIds.length > 0 || u.subAdminType === NURSING_SUPERINTENDENT,
+    executiveUnitIds,
+    canSeeQuality: isManager || isHandler || canViewFeedback || executive || hodUnitIds.length > 0 || executiveUnitIds.length > 0 ||
+      u.subAdminType === NURSING_SUPERINTENDENT,
   };
 }
 
@@ -97,10 +103,11 @@ export const getQualityOverview = async (req: Request, res: Response): Promise<v
     endOfToday.setHours(23, 59, 59, 999);
     const [cScope, iScope] = await Promise.all([complaintReadScope(me.userId), incidentReadScope(me.userId)]);
 
+    const auditUnits = [...new Set([...me.hodUnitIds, ...me.executiveUnitIds])];
     const auditWhere = {
       status: { in: ['scheduled', 'in_progress'] },
       dueDate: { lte: endOfToday },
-      ...(me.isManager ? {} : { OR: [{ auditorId: me.userId }, ...(me.hodUnitIds.length ? [{ unitId: { in: me.hodUnitIds } }] : [])] }),
+      ...(me.isManager ? {} : { OR: [{ auditorId: me.userId }, ...(auditUnits.length ? [{ unitId: { in: auditUnits } }] : [])] }),
     };
 
     const incidentWhere = { status: { in: OPEN_INCIDENT }, ...(iScope ?? {}) };
@@ -418,9 +425,10 @@ export const uploadIncidentPhoto = async (req: Request, res: Response): Promise<
       justReported ||
       (userId != null && (inc.reportedById === userId || inc.assignedToId === userId)) ||
       (await isIncidentManager(userId)) ||
-      (userId != null && inc.unitId != null && (await unitIdsHeadedBy(userId)).includes(inc.unitId));
+      (userId != null && inc.unitId != null && (await unitIdsHeadedBy(userId)).includes(inc.unitId)) ||
+      (userId != null && inc.unitId != null && (await unitIdsWithExecutive(userId)).includes(inc.unitId));
     if (!allowed) {
-      res.status(403).json({ error: 'Only the reporter, the assignee, the unit HOD or an incident manager can add photos.' });
+      res.status(403).json({ error: 'Only the reporter, the assignee, the unit HOD or executives, or an incident manager can add photos.' });
       return;
     }
     const file = (req as Request & { file?: Express.Multer.File }).file;
@@ -486,8 +494,9 @@ export const uploadAuditPhoto = async (req: Request, res: Response): Promise<voi
     const open = run.status === 'scheduled' || run.status === 'in_progress';
     const manager = await isIncidentManager(userId);
     const hod = userId != null && run.unitId != null && (await unitIdsHeadedBy(userId)).includes(run.unitId);
-    if (!open || !(manager || hod || (run.auditorId != null && run.auditorId === userId))) {
-      res.status(403).json({ error: 'Only the assigned auditor, the unit HOD or the Quality Manager can add photos to this audit' });
+    const executive = userId != null && run.unitId != null && (await unitIdsWithExecutive(userId)).includes(run.unitId);
+    if (!open || !(manager || hod || executive || (run.auditorId != null && run.auditorId === userId))) {
+      res.status(403).json({ error: 'Only the assigned auditor, the unit HOD or executives, or the Quality Manager can add photos to this audit' });
       return;
     }
     const file = (req as Request & { file?: Express.Multer.File }).file;

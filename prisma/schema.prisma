@@ -7034,10 +7034,27 @@ model HospitalUnit {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  mappings HospitalUnitMapping[]
+  mappings   HospitalUnitMapping[]
+  executives HospitalUnitExecutive[]
 
   @@index([hodUserId])
   @@index([deputyUserId])
+}
+
+// Unit executives — the staff who run a unit's quality work day to day under
+// the HOD. Any number per unit; one person may serve several units. They see
+// all of the unit's incidents / complaints / audits, get its "new case" bells,
+// attach evidence and conduct its audits. Status changes, assigning, CAPA
+// decisions and closing stay with the HOD / deputy and the Quality Manager.
+model HospitalUnitExecutive {
+  id        Int          @id @default(autoincrement())
+  unitId    Int
+  unit      HospitalUnit @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  userId    Int
+  createdAt DateTime     @default(now())
+
+  @@unique([unitId, userId])
+  @@index([userId])
 }
 
 model HospitalUnitMapping {

@@ -87,10 +87,10 @@ export function targetsError(targets: string): string | null {
   const tokens = targets.split(',').map((t) => t.trim()).filter(Boolean);
   if (tokens.length === 0) return 'at least one target is required';
   for (const t of tokens) {
-    if (['hod', 'quality_manager', 'patient_relations'].includes(t)) continue;
+    if (['hod', 'unit_executive', 'quality_manager', 'patient_relations'].includes(t)) continue;
     if (/^admin_type:.{2,60}$/.test(t)) continue;
     if (/^user:\d+$/.test(t)) continue;
-    return `unknown target '${t}' (use hod, quality_manager, patient_relations, admin_type:<type>, user:<id>)`;
+    return `unknown target '${t}' (use hod, unit_executive, quality_manager, patient_relations, admin_type:<type>, user:<id>)`;
   }
   return null;
 }
@@ -126,6 +126,37 @@ export async function unitIdsHeadedBy(userId: number | undefined): Promise<numbe
 export async function isHodOfUnit(userId: number | undefined, unitId: number | null | undefined): Promise<boolean> {
   if (!unitId) return false;
   return (await unitIdsHeadedBy(userId)).includes(unitId);
+}
+
+/** Active unit ids where the user is a unit executive (HospitalUnitExecutive). */
+export async function unitIdsWithExecutive(userId: number | undefined): Promise<number[]> {
+  if (typeof userId !== 'number' || userId <= 0) return [];
+  const rows = await prisma.hospitalUnitExecutive.findMany({
+    where: { userId, unit: { isActive: true } },
+    select: { unitId: true },
+  });
+  return rows.map((r) => r.unitId);
+}
+
+export async function isUnitExecutive(userId: number | undefined, unitId: number | null | undefined): Promise<boolean> {
+  if (!unitId) return false;
+  return (await unitIdsWithExecutive(userId)).includes(unitId);
+}
+
+/** Units whose cases the user may read as HOD, deputy or executive. */
+export async function unitIdsVisibleTo(userId: number | undefined): Promise<number[]> {
+  const [headed, exec] = await Promise.all([unitIdsHeadedBy(userId), unitIdsWithExecutive(userId)]);
+  return [...new Set([...headed, ...exec])];
+}
+
+/** Executives of an active unit (for "new case" bells and the unit_executive target). */
+export async function unitExecutiveUserIds(unitId: number | null): Promise<number[]> {
+  if (!unitId) return [];
+  const rows = await prisma.hospitalUnitExecutive.findMany({
+    where: { unitId, unit: { isActive: true } },
+    select: { userId: true },
+  });
+  return rows.map((r) => r.userId);
 }
 
 /** Validates an explicit unit pick; null when absent, throws on unknown/inactive. */
@@ -198,6 +229,9 @@ export async function resolveTargetUserIds(targets: string, unitId: number | nul
       const heads = [unit?.hodUserId, unit?.deputyUserId].filter((x): x is number => typeof x === 'number');
       if (heads.length > 0) heads.forEach((h) => ids.add(h));
       else (await usersWhere({ role: 'admin', adminType: 'Quality Manager' })).forEach((u) => ids.add(u)); // no HOD → Quality
+    } else if (t === 'unit_executive') {
+      // Extra recipients only — no fallback; a unit without executives adds nobody.
+      (await unitExecutiveUserIds(unitId)).forEach((u) => ids.add(u));
     } else if (t === 'quality_manager') {
       (await usersWhere({ role: 'admin', adminType: 'Quality Manager' })).forEach((u) => ids.add(u));
     } else if (t === 'patient_relations') {

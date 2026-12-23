@@ -9,7 +9,8 @@ import {
 import { auditLog, auditLogSystem } from '../../service/app-audit';
 import { isValidSubCategory } from '../../service/incident-taxonomy';
 import {
-  assertUnit, resolveUnitId, isHodOfUnit, unitHeadUserIds, caseUnitSummary, escalationTimeline,
+  assertUnit, resolveUnitId, isHodOfUnit, isUnitExecutive, unitHeadUserIds, unitExecutiveUserIds,
+  caseUnitSummary, escalationTimeline,
 } from '../../service/quality-escalation';
 import { HARM_LEVELS, isHarmLevel, severityFromHarm, type HarmLevel } from '../../service/incident-harm';
 import {
@@ -76,12 +77,15 @@ export async function incidentManagerUserIds(): Promise<number[]> {
   return sa.map((u) => u.id);
 }
 
-/** "New incident" bell to the incident managers + the owning unit's HOD/deputy. No patient identifiers in the text. */
+/** "New incident" bell to the incident managers + the owning unit's HOD/deputy/executives. No patient identifiers in the text. */
 export async function notifyIncidentRaised(inc: {
   id: string; code: string; severity: string; category: string; source: string; unitId?: number | null;
 }): Promise<void> {
   try {
-    const userIds = [...new Set([...(await incidentManagerUserIds()), ...(await unitHeadUserIds(inc.unitId ?? null))])];
+    const unitId = inc.unitId ?? null;
+    const userIds = [...new Set([
+      ...(await incidentManagerUserIds()), ...(await unitHeadUserIds(unitId)), ...(await unitExecutiveUserIds(unitId)),
+    ])];
     if (userIds.length === 0) return;
     const origin = inc.source === 'auto-rule' ? 'auto-captured' : 'staff-reported';
     await prisma.notification.createMany({
@@ -225,25 +229,29 @@ export interface IncidentPermissions {
   canChangeUnit: boolean;
   canTagQi: boolean;
   canReviewEffectiveness: boolean; // record 30/60/90-day checks — works on closed incidents
+  canAttachEvidence: boolean; // by role (manager / HOD / unit executive); reporter, assignee and staff involved also may
 }
 
 /**
  * What the caller may do on this incident. Incident managers: everything.
  * HOD / deputy of the incident's unit: investigate (triage → CAPA), never
- * close / cancel / reopen or move it to another unit.
+ * close / cancel / reopen or move it to another unit. Unit executives: attach
+ * evidence only — status, assigning and CAPA stay with the HOD.
  */
 export async function incidentPermissions(
   userId: number | undefined, inc: { unitId: number | null; status: string },
 ): Promise<IncidentPermissions> {
-  if (await isIncidentManager(userId)) {
-    return { canTriage: true, canEditCapa: true, canClose: true, canChangeUnit: true, canTagQi: true, canReviewEffectiveness: true };
-  }
   const locked = inc.status === 'closed' || inc.status === 'cancelled';
+  if (await isIncidentManager(userId)) {
+    return { canTriage: true, canEditCapa: true, canClose: true, canChangeUnit: true, canTagQi: true, canReviewEffectiveness: true, canAttachEvidence: !locked };
+  }
   const isHod = await isHodOfUnit(userId, inc.unitId);
   const hod = !locked && isHod;
+  const executive = !locked && !isHod && (await isUnitExecutive(userId, inc.unitId));
   return {
     canTriage: hod, canEditCapa: hod, canClose: false, canChangeUnit: false, canTagQi: false,
     canReviewEffectiveness: isHod && inc.status !== 'cancelled',
+    canAttachEvidence: hod || executive,
   };
 }
 
@@ -965,14 +973,15 @@ export const uploadIncidentEvidence = async (req: Request, res: Response): Promi
       return;
     }
     // Department viewers are read-only: evidence comes from the reporter, the
-    // assignee, the unit HOD or an incident manager — and not onto a closed record.
+    // assignee, the unit HOD / executives or an incident manager — and not onto a closed record.
     const uid = req.user?.id;
     const isParty = typeof uid === 'number' && (
       incident.reportedById === uid || incident.assignedToId === uid ||
       (await prisma.incidentParticipant.count({ where: { incidentId: incident.id, userId: uid } })) > 0
     );
-    if (!isParty && !(await isIncidentManager(uid)) && !(await isHodOfUnit(uid, incident.unitId))) {
-      res.status(403).json({ message: 'Only the reporter, the assignee, staff involved, the unit HOD or an incident manager can attach evidence' });
+    if (!isParty && !(await isIncidentManager(uid)) && !(await isHodOfUnit(uid, incident.unitId)) &&
+        !(await isUnitExecutive(uid, incident.unitId))) {
+      res.status(403).json({ message: 'Only the reporter, the assignee, staff involved, the unit HOD or executives, or an incident manager can attach evidence' });
       return;
     }
     if (incident.status === 'closed' || incident.status === 'cancelled') {

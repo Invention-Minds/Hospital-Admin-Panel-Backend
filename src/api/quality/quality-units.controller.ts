@@ -40,10 +40,14 @@ export const listUnits = async (req: Request, res: Response): Promise<void> => {
     const activeOnly = req.query.active === 'true';
     const units = await prisma.hospitalUnit.findMany({
       where: activeOnly ? { isActive: true } : {},
-      include: { mappings: { select: { kind: true, value: true } } },
+      include: {
+        mappings: { select: { kind: true, value: true } },
+        executives: { select: { userId: true }, orderBy: { createdAt: 'asc' } },
+      },
       orderBy: { name: 'asc' },
     });
-    const userIds = [...new Set(units.flatMap((u) => [u.hodUserId, u.deputyUserId]).filter((x): x is number => typeof x === 'number'))];
+    const userIds = [...new Set(units.flatMap((u) => [u.hodUserId, u.deputyUserId, ...u.executives.map((e) => e.userId)])
+      .filter((x): x is number => typeof x === 'number'))];
     const people = userIds.length
       ? await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, username: true, fullName: true } })
       : [];
@@ -58,6 +62,7 @@ export const listUnits = async (req: Request, res: Response): Promise<void> => {
         deputyName: nameOf(u.deputyUserId),
         departments: u.mappings.filter((m) => m.kind === 'department').map((m) => m.value),
         wardIds: u.mappings.filter((m) => m.kind === 'ward').map((m) => m.value),
+        executives: u.executives.map((e) => ({ userId: e.userId, name: nameOf(e.userId) })),
         mappings: undefined,
       })),
     });
@@ -132,6 +137,46 @@ export const updateUnit = async (req: Request, res: Response): Promise<void> => 
     });
     res.status(200).json({ data: row });
   } catch (error) { handle(res, 'update unit', error); }
+};
+
+export const MAX_EXECUTIVES_PER_UNIT = 20;
+
+/**
+ * PUT /api/quality/units/:id/executives { userIds } — replace a unit's
+ * executives. The HOD / deputy are not listed here (they already have more).
+ */
+export const setUnitExecutives = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const id = Number(req.params.id);
+    const unit = Number.isInteger(id) && id > 0
+      ? await prisma.hospitalUnit.findUnique({ where: { id }, select: { id: true, hodUserId: true, deputyUserId: true } })
+      : null;
+    if (!unit) { res.status(404).json({ message: 'Unit not found' }); return; }
+    const raw = (req.body ?? {}).userIds;
+    if (!Array.isArray(raw) || raw.some((v) => typeof v !== 'number' || !Number.isInteger(v) || v <= 0)) {
+      throw new ValidationError('userIds must be an array of user ids');
+    }
+    const userIds = [...new Set(raw as number[])];
+    if (userIds.length > MAX_EXECUTIVES_PER_UNIT) throw new ValidationError(`A unit can have up to ${MAX_EXECUTIVES_PER_UNIT} executives`);
+    if (userIds.some((u) => u === unit.hodUserId || u === unit.deputyUserId)) {
+      throw new ValidationError('The HOD or deputy cannot also be an executive of the same unit');
+    }
+    if (userIds.length) {
+      const found = await prisma.user.count({ where: { id: { in: userIds }, isActive: true } });
+      if (found !== userIds.length) throw new ValidationError('userIds contains an unknown or inactive user');
+    }
+    const before = (await prisma.hospitalUnitExecutive.findMany({ where: { unitId: id }, select: { userId: true } })).map((r) => r.userId);
+    // Batched transaction (an interactive one times out on the remote DB).
+    await prisma.$transaction([
+      prisma.hospitalUnitExecutive.deleteMany({ where: { unitId: id } }),
+      prisma.hospitalUnitExecutive.createMany({ data: userIds.map((userId) => ({ unitId: id, userId })) }),
+    ]);
+    await auditLog(req, {
+      module: 'quality', action: 'UPDATE', entityType: 'HospitalUnitExecutive', entityId: id,
+      payload: { added: userIds.filter((u) => !before.includes(u)), removed: before.filter((u) => !userIds.includes(u)) },
+    });
+    res.status(200).json({ data: { unitId: id, userIds } });
+  } catch (error) { handle(res, 'save unit executives', error); }
 };
 
 /**
@@ -245,7 +290,7 @@ export const getEscalationMatrix = async (_req: Request, res: Response): Promise
         matrix: await loadEscalationMatrix(),
         severities: MODULE_SEVERITIES,
         targetHelp: {
-          tokens: ['hod', 'quality_manager', 'patient_relations', 'admin_type:<type>', 'user:<id>'],
+          tokens: ['hod', 'unit_executive', 'quality_manager', 'patient_relations', 'admin_type:<type>', 'user:<id>'],
           executiveAdminTypes: QUALITY_EXECUTIVES,
         },
       },
