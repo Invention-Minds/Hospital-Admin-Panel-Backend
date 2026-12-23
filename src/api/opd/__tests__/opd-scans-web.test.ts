@@ -1,5 +1,8 @@
 // Web panel: read-only view of the scanned OPD note pages.
-jest.mock('../../../service/prisma-client', () => ({ __esModule: true, default: { appointment: { findUnique: jest.fn() } } }));
+jest.mock('../../../service/prisma-client', () => ({
+  __esModule: true,
+  default: { appointment: { findUnique: jest.fn() }, user: { findUnique: jest.fn() } },
+}));
 jest.mock('../../../service/app-audit', () => ({ auditLog: jest.fn() }));
 jest.mock('../opd-scans', () => ({
   listScans: jest.fn(() => [{ id: 'p1.jpg', bytes: 10, uploadedAt: '2026-12-21T08:00:00.000Z' }]),
@@ -23,7 +26,12 @@ const res = () => {
   r.send = jest.fn(() => r);
   return r;
 };
-const req = (role: string | undefined, appointmentId = '8301', pageId?: string) => ({ user: role ? { id: 1, role } : undefined, params: { appointmentId, pageId }, query: {} }) as any;
+// The real session token carries only { id, username } — never the role — so
+// the role lives in the mocked User row, exactly as in production.
+const req = (role: string | undefined, appointmentId = '8301', pageId?: string) => {
+  (prisma.user.findUnique as jest.Mock).mockResolvedValue(role ? { role } : null);
+  return { user: role ? { id: 1, username: 'u1' } : undefined, params: { appointmentId, pageId }, query: {} } as any;
+};
 
 beforeEach(() => jest.clearAllMocks());
 
@@ -41,6 +49,21 @@ describe('web view of scanned OPD pages', () => {
       expect(r.status).toHaveBeenCalledWith(403);
     }
     expect(prisma.appointment.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('reads the role from the database, not the token', async () => {
+    (prisma.appointment.findUnique as jest.Mock).mockResolvedValue({ id: 8301 });
+    const r = res();
+    await listVisitScans(req('doctor'), r);
+    expect(prisma.user.findUnique).toHaveBeenCalledWith({ where: { id: 1 }, select: { role: true } });
+    expect(r.status).toHaveBeenCalledWith(200);
+  });
+
+  it('refuses a request with no signed-in user', async () => {
+    const r = res();
+    await listVisitScans(req(undefined), r);
+    expect(r.status).toHaveBeenCalledWith(403);
+    expect(prisma.user.findUnique).not.toHaveBeenCalled();
   });
 
   it('lists the pages for any doctor and audits the view', async () => {

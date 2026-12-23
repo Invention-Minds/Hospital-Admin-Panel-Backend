@@ -147,7 +147,12 @@ export function canViewVisitScans(role: unknown): boolean {
 
 /** Checks the viewer and the visit; replies and returns null when not allowed. */
 async function loadVisitForView(req: Request, res: Response): Promise<number | null> {
-  if (!canViewVisitScans((req as Request & { user?: { role?: string } }).user?.role)) {
+  // The session token only carries { id, username }, so the role comes from the DB.
+  const userId = req.user?.id;
+  const viewer = typeof userId === 'number' && userId > 0
+    ? await prisma.user.findUnique({ where: { id: userId }, select: { role: true } })
+    : null;
+  if (!canViewVisitScans(viewer?.role)) {
     res.status(403).json({ error: 'Only doctors can view the scanned OPD note' });
     return null;
   }
