@@ -49,7 +49,7 @@ export async function buildRecordFile(
     if (!p) return null;
     const buf = await renderPrescriptionPdf({
       patientName, prn, prescribedBy: p.prescribedBy, prescribedDate: p.prescribedDate,
-      prescriptionId: p.prescriptionId, tablets: p.tablets,
+      prescriptionId: p.prescriptionId, tablets: p.tablets, remarks: p.remarks,
     });
     const fileName = `Prescription-${p.prescriptionId}.pdf`;
     return { filePath: savePrivateFile(buf, fileName).filePath, fileName };
@@ -132,7 +132,7 @@ async function loadVisitExtras(prn: number, date: string, visitDoctor?: VisitDoc
     prisma.prescription.findMany({
       where: { prn: String(prn), prescribedDate: date },
       select: {
-        prescribedBy: true, prescribedById: true,
+        prescribedBy: true, prescribedById: true, remarks: true,
         tablets: { select: { brandName: true, genericName: true, frequency: true, duration: true, instructions: true, quantity: true, quantityUnit: true }, orderBy: { id: 'asc' } },
       },
     }).then((rows) => (doc ? rows.filter((p) => prescribedByDoctor(p, doc)) : rows)),
@@ -152,6 +152,7 @@ async function loadVisitExtras(prn: number, date: string, visitDoctor?: VisitDoc
       name: t.brandName || t.genericName, frequency: t.frequency, duration: t.duration, instructions: t.instructions,
       quantity: t.quantity, quantityUnit: t.quantityUnit,
     })),
+    medicineRemarks: rx.map((p) => p.remarks),
   };
 }
 
@@ -182,6 +183,7 @@ async function renderDoctorNotePdf(noteId: number, prn: number, patientName: str
     template: parseTemplate(n.noteTemplateId, n.templatedValues),
     investigations: extras.investigations,
     medicines: extras.medicines,
+    medicineRemarks: extras.medicineRemarks,
     ...(await doctorSignature(n.doctorId)),
   });
   return { buffer, date: n.date };
@@ -246,6 +248,7 @@ export async function renderVisitSummaryForAppointment(appointmentId: number): P
       ],
       investigations: extras.investigations,
       medicines: extras.medicines,
+      medicineRemarks: extras.medicineRemarks,
       vaccinations: vaccinationPrintRows(a.vaccinations),
       followUp: followUpPrintText(a.followUp, appt.date),
       ...(await doctorSignature(appt.doctorId, a.kmcNo)),

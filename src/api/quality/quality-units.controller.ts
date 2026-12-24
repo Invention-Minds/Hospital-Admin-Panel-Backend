@@ -3,7 +3,7 @@ import prisma from '../../service/prisma-client';
 import { auditLog } from '../../service/app-audit';
 import {
   UNIT_TYPES, ESCALATION_MODULES, MODULE_SEVERITIES, QUALITY_EXECUTIVES,
-  loadEscalationMatrix, targetsError, type EscalationModule,
+  loadEscalationMatrix, targetsError, type EscalationModule, unitIdsHeadedBy, unitIdsWithExecutive,
 } from '../../service/quality-escalation';
 import { runQualityEscalationSweep } from './quality-escalation.cron';
 
@@ -34,6 +34,21 @@ const handle = (res: Response, label: string, error: unknown): void => {
 };
 
 // ── Units ──────────────────────────────────────────────────────────────
+
+/**
+ * The signed-in user's own unit seats (active units only): where they are HOD /
+ * deputy, and where they are a unit executive. Lets the web menu show Audits
+ * to anyone who sits on a unit, whatever their login type.
+ */
+export const myUnits = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = typeof req.user?.id === 'number' ? req.user.id : undefined;
+    const [hodUnitIds, executiveUnitIds] = await Promise.all([unitIdsHeadedBy(userId), unitIdsWithExecutive(userId)]);
+    res.json({ data: { hodUnitIds, executiveUnitIds, onUnit: hodUnitIds.length + executiveUnitIds.length > 0 } });
+  } catch (error) {
+    handle(res, 'load your units', error);
+  }
+};
 
 export const listUnits = async (req: Request, res: Response): Promise<void> => {
   try {

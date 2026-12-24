@@ -18,6 +18,8 @@ const QUEUE_SELECT = {
   time: true,
   status: true,
   checkedIn: true,
+  // Queue order on the TV: first come, first served by check-in time.
+  checkedInTime: true,
   checkedOut: true,
   endConsultation: true,
   endConsultationTime: true,

@@ -23,6 +23,13 @@ function tabletRowData(tablet: any) {
   };
 }
 
+/** Prescription remarks as stored: trimmed text, or null when blank / not text. */
+export function cleanRemarks(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const t = v.trim();
+  return t ? t.slice(0, 5000) : null;
+}
+
 /**
  * Is the logged-in user the doctor who wrote this prescription? Matched on the
  * stored prescriber id (web saves the Doctor id or the user id, mobile the user
@@ -74,11 +81,15 @@ export const updatePrescription = async (req: Request, res: Response) => {
       return;
     }
 
+    // Only touch remarks when the caller sends the field (older clients don't).
+    const remarksSent = req.body && Object.prototype.hasOwnProperty.call(req.body, 'remarks');
+    const remarks = remarksSent ? cleanRemarks(req.body.remarks) : existing.remarks;
+
     const updated = await prisma.$transaction(async (tx) => {
       await tx.tablet.deleteMany({ where: { prescriptionId } });
       return tx.prescription.update({
         where: { prescriptionId },
-        data: { tablets: { create: tablets.map(tabletRowData) } },
+        data: { remarks, tablets: { create: tablets.map(tabletRowData) } },
         include: { tablets: { orderBy: { id: 'asc' } } },
       });
     });
@@ -92,7 +103,11 @@ export const updatePrescription = async (req: Request, res: Response) => {
       action: 'UPDATE',
       entityType: 'Prescription',
       entityId: existing.id,
-      payload: { prescriptionId, prn: existing.prn, before: brief(existing.tablets), after: brief(updated.tablets) },
+      payload: {
+        prescriptionId, prn: existing.prn,
+        before: brief(existing.tablets), after: brief(updated.tablets),
+        ...(existing.remarks !== updated.remarks && { remarksBefore: existing.remarks, remarksAfter: updated.remarks }),
+      },
     });
 
     res.status(200).json({ message: 'Prescription updated', data: updated });
@@ -120,7 +135,7 @@ export const generatePrescriptionId = async (): Promise<string> => {
 
 export const createPrescription = async (req: Request, res: Response) => {
   try {
-    const { prescribedBy, prn, patientName, tablets, prescribedDate, prescribedById, prescribedByKMC, appointmentId } = req.body;
+    const { prescribedBy, prn, patientName, tablets, prescribedDate, prescribedById, prescribedByKMC, appointmentId, remarks } = req.body;
 
     // Phase 2.5 / WF-1 — block prescription save until the OPD fee is paid.
     // Gate is a no-op if appointmentId isn't on the body (soft rollout); the
@@ -142,6 +157,7 @@ export const createPrescription = async (req: Request, res: Response) => {
         prescribedDate,
         prescribedById,
         prescribedByKMC,
+        remarks: cleanRemarks(remarks),
         tablets: {
           create: tablets.map(tabletRowData),
         },

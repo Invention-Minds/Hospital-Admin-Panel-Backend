@@ -975,6 +975,8 @@ model Prescription {
   updatedAt                  DateTime                    @updatedAt
   prescribedById             String?
   prescribedByKMC            String?
+  // Doctor's free-text remarks for the whole prescription (printed under the medicines).
+  remarks                    String?                     @db.Text
   tablets                    Tablet[]                    @relation("PrescriptionTablets")
   ophthalmologyPrescriptions OphthalmologyPrescription[]
 }

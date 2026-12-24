@@ -200,6 +200,8 @@ export async function renderOpdNotePdf(input: {
   sections?: { label: string; value: string | null | undefined }[];
   investigations?: string[];
   medicines?: Medicine[];
+  /** Remarks of the visit's prescriptions, printed under the medicines table. */
+  medicineRemarks?: (string | null)[];
   /** Vaccination table rows, in VACCINATION_COLUMNS order (opd-followup-vaccination.ts). */
   vaccinations?: string[][] | null;
   /** Follow-up line, ready to print ("Review after 1 week (on 19 Dec 2026)"). */
@@ -388,6 +390,13 @@ export async function renderOpdNotePdf(input: {
     doc.y += 6;
     doc.font('R').fontSize(8).fillColor(MUTED).text('Dose: Morning – Afternoon – Night (e.g. 1-0-1 = one in the morning and one at night).', X0, doc.y, { width: W });
     doc.moveDown(0.8);
+  }
+
+  // The prescription's own remarks, right under its medicines.
+  const rxRemarks = [...new Set((input.medicineRemarks ?? []).map((r) => (r ?? '').trim()).filter(Boolean))].join('\n');
+  if (rxRemarks) {
+    if (meds.length) { labelled('Remarks', rxRemarks, 55); doc.moveDown(0.6); }
+    else block('Prescription remarks', rxRemarks);
   }
 
   if (!input.template) block('Advice', input.advice);
@@ -579,6 +588,7 @@ export async function renderPrescriptionPdf(input: {
     quantity: number;
     route?: string | null;
   }[];
+  remarks?: string | null;
 }): Promise<Buffer> {
   const doc = new PDFDocument({ size: 'A4', margins: { top: 40, bottom: 60, left: 45, right: 45 } });
   header(doc, 'PRESCRIPTION', [
@@ -598,6 +608,10 @@ export async function renderPrescriptionPdf(input: {
       if (t.instructions) doc.text(`   ${t.instructions}`, { indent: 8 });
       doc.moveDown(0.2);
     });
+  }
+  if (input.remarks?.trim()) {
+    doc.moveDown(0.5);
+    doc.fontSize(10).text(`Remarks: ${input.remarks.trim()}`);
   }
   doc.moveDown(1);
   doc.fontSize(9).text('Please take medicines exactly as advised. Contact the hospital if you notice any adverse reaction.');

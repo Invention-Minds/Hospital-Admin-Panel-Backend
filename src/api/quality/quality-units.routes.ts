@@ -2,7 +2,7 @@ import express from 'express';
 import { authenticateToken } from '../../middleware/middleware';
 import { requireQualityTeam } from '../_shared/quality-roles';
 import {
-  listUnits, createUnit, updateUnit, setUnitMappings, setUnitExecutives, importSpecialties, mappingSources,
+  listUnits, myUnits, createUnit, updateUnit, setUnitMappings, setUnitExecutives, importSpecialties, mappingSources,
   getEscalationMatrix, setEscalationLadder, triggerEscalationSweep,
 } from './quality-units.controller';
 import {
@@ -15,6 +15,7 @@ import {
 const router = express.Router();
 
 router.get('/', authenticateToken, listUnits);
+router.get('/mine', authenticateToken, myUnits); // own unit seats only
 router.get('/complaint-categories', authenticateToken, listComplaintCategories);
 router.get('/sources', authenticateToken, requireQualityTeam, mappingSources);
 router.post('/', authenticateToken, requireQualityTeam, createUnit);

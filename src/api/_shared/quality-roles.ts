@@ -43,7 +43,8 @@ import { QUALITY_EXECUTIVES, unitIdsVisibleTo } from '../../service/quality-esca
  *
  *   Quality (NABH QI)
  *     view dashboards / indicators .... QUALITY_VIEWER (Quality Manager +
- *                                       Manager / Senior Manager / Management)
+ *                                       Manager / Senior Manager / Management +
+ *                                       Medical Superintendent / Director / CEO)
  *     capture / configure / RCA ....... QUALITY_TEAM (Quality Manager)
  *     infection-control capture ....... QUALITY_TEAM + Infection Control Nurse
  */
@@ -53,16 +54,18 @@ export const INFECTION_CONTROL_NURSE = 'Infection Control Nurse';
 export const PATIENT_RELATIONS = 'Patient Relations';
 export const FRONT_DESK = 'Front Desk';
 export const SENIOR_MANAGEMENT = ['Manager', 'Senior Manager', 'Management'];
+/** Senior management plus the Medical Superintendent / Director / CEO — they see what Management sees. */
+export const MANAGEMENT_LEVEL = [...SENIOR_MANAGEMENT, ...QUALITY_EXECUTIVES];
 
 export const QUALITY_TEAM = { adminTypes: [QUALITY_MANAGER] };
-export const QUALITY_VIEWER = { adminTypes: [QUALITY_MANAGER, ...SENIOR_MANAGEMENT] };
+export const QUALITY_VIEWER = { adminTypes: [QUALITY_MANAGER, ...MANAGEMENT_LEVEL] };
 export const INCIDENT_MANAGER = { adminTypes: [QUALITY_MANAGER] };
 export const INFECTION_CONTROL = { adminTypes: [QUALITY_MANAGER], subAdminTypes: [INFECTION_CONTROL_NURSE] };
 export const INFECTION_CONTROL_VIEWER = { adminTypes: QUALITY_VIEWER.adminTypes, subAdminTypes: [INFECTION_CONTROL_NURSE] };
 
 export const COMPLAINT_HANDLER = { adminTypes: [QUALITY_MANAGER], subAdminTypes: [PATIENT_RELATIONS] };
 export const FEEDBACK_COLLECTOR = { adminTypes: [QUALITY_MANAGER], subAdminTypes: [PATIENT_RELATIONS, FRONT_DESK] };
-export const FEEDBACK_VIEWER = { adminTypes: [QUALITY_MANAGER, ...SENIOR_MANAGEMENT], subAdminTypes: [PATIENT_RELATIONS] };
+export const FEEDBACK_VIEWER = { adminTypes: [QUALITY_MANAGER, ...MANAGEMENT_LEVEL], subAdminTypes: [PATIENT_RELATIONS] };
 
 export const requireComplaintHandler = requireRole(COMPLAINT_HANDLER);
 export const requireFeedbackCollector = requireRole(FEEDBACK_COLLECTOR);

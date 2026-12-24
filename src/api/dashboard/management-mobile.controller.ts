@@ -19,8 +19,11 @@ const TZ = 'Asia/Kolkata';
 const CACHE_MS = 60_000;
 const cache = new Map<string, { at: number; data: MobileManagementSummary }>();
 
-/** Who sees the dashboard in the app: admins of type Management (plus super_admin, which requireRole lets through). */
-export const MANAGEMENT_ADMIN_TYPES = ['Management'];
+/**
+ * Who sees the dashboard: admins of type Management and the Medical
+ * Superintendent / Director / CEO (plus super_admin, which requireRole lets through).
+ */
+export const MANAGEMENT_ADMIN_TYPES = ['Management', 'Medical Superintendent', 'Medical Director', 'CEO'];
 
 /** Alert types that are IT/operations work, not management's. */
 const IT_ALERTS = new Set(['hmis-dead']);

@@ -57,7 +57,8 @@ export async function qualityCapabilitiesFor(userId: number): Promise<Me | null>
   ]);
   const viewerAdmin = u.role === 'admin' && !!u.adminType && [QUALITY_MANAGER, ...SENIOR_MANAGEMENT].includes(u.adminType);
   const executive = u.role === 'admin' && !!u.adminType && QUALITY_EXECUTIVES.includes(u.adminType);
-  const canViewFeedback = u.role === 'super_admin' || viewerAdmin || u.subAdminType === PATIENT_RELATIONS;
+  // Medical Superintendent / Director / CEO see what Management sees (FEEDBACK_VIEWER).
+  const canViewFeedback = u.role === 'super_admin' || viewerAdmin || executive || u.subAdminType === PATIENT_RELATIONS;
   return {
     userId,
     role: String(u.role),
