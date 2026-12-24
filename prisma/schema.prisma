@@ -112,6 +112,15 @@ model DoctorAttendance {
   /// not by the doctor, so the record needs to say who.
   markedBy String?
 
+  /// Room for today only, when the front desk moved the doctor for the day.
+  /// Null = the doctor's usual room (Doctor.roomNo).
+  roomNo String?
+
+  /// Doctor finished for the day ("End consultation"). Until this is set the
+  /// doctor stays on the TV and their room counts as occupied.
+  endedAt DateTime?
+  endedBy String?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

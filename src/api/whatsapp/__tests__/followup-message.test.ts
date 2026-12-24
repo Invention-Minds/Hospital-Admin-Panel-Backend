@@ -1,5 +1,5 @@
 /**
- * POST /api/whatsapp/send-followup-message — GoBuzz confirms a send with
+ * POST /api/whatsapp/send-followup-message â€” GoBuzz confirms a send with
  * `messages[0].id`. The old check (`code === "200"`, Pinnacle's format) made
  * every successful send come back as a 500.
  */
@@ -13,7 +13,7 @@ jest.mock('../../../service/prisma-client', () => ({ __esModule: true, default: 
 jest.mock('../../appointments/appointment.controller', () => ({
   notifyPendingAppointments: jest.fn(), messageSent: jest.fn(), adminAlertSent: jest.fn(),
 }));
-jest.mock('../../attendance/attendance.store', () => ({ getTodayIds: jest.fn() }));
+jest.mock('../../attendance/attendance.store', () => ({ getActiveToday: jest.fn(), sameRoom: jest.fn() }));
 jest.mock('../../screenshot/screenshot.controller', () => ({ __esModule: true, default: jest.fn() }));
 jest.mock('../../services/services.controller', () => ({
   callRepeatedAppointments: jest.fn(), processRepeatedAppointments: jest.fn(),

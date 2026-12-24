@@ -25,7 +25,7 @@ jest.mock('../../../service/prisma-client', () => ({ __esModule: true, default: 
 jest.mock('../../appointments/appointment.controller', () => ({
   notifyPendingAppointments: jest.fn(), messageSent: jest.fn(), adminAlertSent: jest.fn(),
 }));
-jest.mock('../../attendance/attendance.store', () => ({ getTodayIds: jest.fn() }));
+jest.mock('../../attendance/attendance.store', () => ({ getActiveToday: jest.fn(), sameRoom: jest.fn() }));
 jest.mock('../../screenshot/screenshot.controller', () => ({ __esModule: true, default: jest.fn() }));
 jest.mock('../../services/services.controller', () => ({
   callRepeatedAppointments: jest.fn(), processRepeatedAppointments: jest.fn(),
@@ -101,23 +101,23 @@ describe('checkPatientWaitingTime', () => {
 
   it('stamps the overrun on the earliest pending patient when elapsed = slot + 10', async () => {
     prismaMock.doctor.findMany.mockResolvedValue([doctor(1)]);
-    prismaMock.appointment.findMany.mockResolvedValue(queue(1, 30)); // slot 20 → threshold 30
+    prismaMock.appointment.findMany.mockResolvedValue(queue(1, 30)); // slot 20 â†’ threshold 30
 
     await runJob();
 
     expect(prismaMock.appointment.update).toHaveBeenCalledTimes(1);
     expect(prismaMock.appointment.update).toHaveBeenCalledWith({
       where: { id: 13 }, // 'Next' at 10:20 AM, not 'Later' at 10:40 AM
-      data: { extraWaitingTime: 10 }, // 30 elapsed − 20 slot
+      data: { extraWaitingTime: 10 }, // 30 elapsed âˆ’ 20 slot
     });
   });
 
   it('repeats every 5 minutes after the threshold, and stays silent in between', async () => {
     prismaMock.doctor.findMany.mockResolvedValue([doctor(1), doctor(2), doctor(3)]);
     prismaMock.appointment.findMany.mockResolvedValue([
-      ...queue(1, 35), // threshold + 5 → alert
-      ...queue(2, 32), // threshold + 2 → no alert
-      ...queue(3, 25), // before threshold → no alert
+      ...queue(1, 35), // threshold + 5 â†’ alert
+      ...queue(2, 32), // threshold + 2 â†’ no alert
+      ...queue(3, 25), // before threshold â†’ no alert
     ]);
 
     await runJob();

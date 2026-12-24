@@ -6,7 +6,7 @@ import { getRecipientPhones } from '../../service/notification-recipients';
 import { notifyPendingAppointments } from './../appointments/appointment.controller';
 import { messageSent } from './../appointments/appointment.controller';
 import { adminAlertSent } from './../appointments/appointment.controller';
-import { getTodayIds } from '../attendance/attendance.store';
+import { getActiveToday, sameRoom } from '../attendance/attendance.store';
 import ScreenshotController from '../screenshot/screenshot.controller';
 import axios from 'axios';
 import https from 'https';
@@ -2571,8 +2571,10 @@ async function runDoctorAssignments() {
   const todayDay = now.format("ddd").toLowerCase(); // Example: 'mon', 'tue'
   const currentTimeMinutes = now.hours() * 60 + now.minutes(); // Convert current time to minutes
 
-  // Doctors marked "came" today — only these are eligible for the TV.
-  const arrivedToday = await getTodayIds();
+  // Doctors on duty: marked arrived today and not yet "End consultation".
+  // Value = today-only room (null = usual room). Only these go on the TV, and
+  // they stay until they end — the availability window no longer drops them.
+  const activeToday = await getActiveToday();
 
   try {
     // ✅ Fetch all doctors with availability & unavailable dates
@@ -2812,10 +2814,12 @@ async function runDoctorAssignments() {
           }
         }
 
-        // ✅ Ensure doctor is assigned to the correct room (guard null roomNumber/roomNo)
+        // ✅ Ensure doctor is assigned to the correct room (guard null roomNumber/roomNo).
+        // A today-only room from Mark arrived wins over the usual room.
+        const doctorRoom = activeToday.get(doctor.id) || doctor.roomNo;
         const channelRooms = (channel.roomNumber || '').split(',').map(room => room.trim()).filter(Boolean);
-        const isDoctorInChannel = !!doctor.roomNo && channelRooms.includes(doctor.roomNo);
-        console.log(channelRooms, doctor.roomNo)
+        const isDoctorInChannel = !!doctorRoom && channelRooms.some((room) => sameRoom(room, doctorRoom));
+        console.log(channelRooms, doctorRoom)
 
         if (!isDoctorInChannel) {
           console.log(`❌ Dr. ${doctor.name} is NOT assigned to Channel ${channel.name} - Room No mismatch`);
@@ -2825,15 +2829,16 @@ async function runDoctorAssignments() {
           console.log(`❌ Removing Dr. ${doctor.name} from Channel ${channel.name} - Time Expired`);
         }
 
-        // ✅ Doctor must also be marked "came" today to appear on the TV
-        const hasArrived = arrivedToday.includes(doctor.id);
-        console.log(`👀 Dr. ${doctor.name} arrived today: ${hasArrived} & Available: ${isDoctorAvailableNow}`);
-        if (!hasArrived) {
-          console.log(`❌ Dr. ${doctor.name} not marked arrived today - skipping`);
+        // ✅ Doctor must be on duty: marked arrived today and not ended
+        const onDuty = activeToday.has(doctor.id);
+        console.log(`👀 Dr. ${doctor.name} on duty: ${onDuty} & in availability window: ${isDoctorAvailableNow}`);
+        if (!onDuty) {
+          console.log(`❌ Dr. ${doctor.name} not on duty (not arrived, or consultation ended) - skipping`);
         }
 
-        // ✅ Doctor is assigned only if in the correct room, available now, and arrived
-        return isDoctorInChannel && isDoctorAvailableNow && hasArrived;
+        // ✅ Assigned while in the correct room and on duty. The availability
+        // window is logged only: a doctor stays until "End consultation".
+        return isDoctorInChannel && onDuty;
       });
 
       // Reserve these doctors so later channels in this run won't take them too.

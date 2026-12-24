@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import prisma from '../../service/prisma-client';
 import { notifyRemoveChannels } from '../appointments/appointment.controller';
+import { getActiveToday } from '../attendance/attendance.store';
 
 
 // Get all channels
@@ -64,12 +65,14 @@ export const getDoctorsByChannel = async (req: Request, res: Response) => {
          return;
       }
   
+      // A today-only room from Mark arrived wins over the doctor's usual room.
+      const activeToday = await getActiveToday();
       const doctors = channel.doctorAssignments.map((assignment) => ({
         name: assignment.doctor.name,
         department: assignment.departmentName,
         time: assignment.doctor.availableFrom || 'N/A',
         doctorId: assignment.doctor.id,
-        roomNo: assignment.doctor.roomNo
+        roomNo: activeToday.get(assignment.doctor.id) || assignment.doctor.roomNo
       }));
 
       console.log(doctors, 'doctor')

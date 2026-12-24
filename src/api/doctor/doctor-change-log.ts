@@ -33,7 +33,8 @@ export type DoctorChangeAction =
   | 'SLOTS_BLOCKED'
   | 'EXTRA_SLOTS'
   | 'ARRIVED'
-  | 'ARRIVAL_UNDONE';
+  | 'ARRIVAL_UNDONE'
+  | 'CONSULTATION_ENDED';
 
 /** Changes the desk must act on — shown as critical in the bell. */
 const CRITICAL_ACTIONS: DoctorChangeAction[] = ['DEACTIVATE', 'DELETE', 'LEAVE_ADDED'];

@@ -6,7 +6,29 @@ import prisma from '../../service/prisma-client';
 // list of ids for the current day and pruned every other day on each write —
 // no arrival time, and no history. The consultation analytics need both.
 
-type AttendanceEntry = { doctorId: number; arrivedAt: Date; markedBy: string | null };
+type AttendanceEntry = {
+  doctorId: number;
+  arrivedAt: Date;
+  markedBy: string | null;
+  /** Today-only room; null = the doctor's usual room. */
+  roomNo: string | null;
+  /** Set once the doctor pressed "End consultation" for the day. */
+  endedAt: Date | null;
+  endedBy: string | null;
+};
+
+const ENTRY_SELECT = {
+  doctorId: true,
+  arrivedAt: true,
+  markedBy: true,
+  roomNo: true,
+  endedAt: true,
+  endedBy: true,
+} as const;
+
+/** Room numbers are typed by hand ("12", " 12 ", "R12"), so compare loosely. */
+export const sameRoom = (a?: string | null, b?: string | null): boolean =>
+  !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
 
 // Date key in Asia/Kolkata so it matches updateDoctorAssignments' todayDate.
 export const todayKey = (): string => moment().tz('Asia/Kolkata').format('YYYY-MM-DD');
@@ -30,12 +52,30 @@ export const getArrivedIds = async (date: string = todayKey()): Promise<number[]
 /** Back-compat alias — the TV assignment job still asks for "today". */
 export const getTodayIds = (): Promise<number[]> => getArrivedIds();
 
+/**
+ * Doctors on duty right now: arrived today and not yet ended. Value is the
+ * today-only room (null = use Doctor.roomNo). The TV shows exactly these.
+ */
+export const getActiveToday = async (): Promise<Map<number, string | null>> => {
+  const map = new Map<number, string | null>();
+  try {
+    const rows = await prisma.doctorAttendance.findMany({
+      where: { date: todayKey(), endedAt: null },
+      select: { doctorId: true, roomNo: true },
+    });
+    for (const r of rows) map.set(r.doctorId, r.roomNo);
+  } catch (error) {
+    console.error('Error reading active doctors:', error);
+  }
+  return map;
+};
+
 /** Arrival times for a day, for callers that need when and not just who. */
 export const getArrivals = async (date: string = todayKey()): Promise<AttendanceEntry[]> => {
   try {
     const rows = await prisma.doctorAttendance.findMany({
       where: { date },
-      select: { doctorId: true, arrivedAt: true, markedBy: true },
+      select: ENTRY_SELECT,
     });
     return rows;
   } catch (error) {
@@ -49,7 +89,7 @@ export const getArrival = async (doctorId: number, date: string = todayKey()): P
   try {
     return await prisma.doctorAttendance.findUnique({
       where: { doctorId_date: { doctorId, date } },
-      select: { doctorId: true, arrivedAt: true, markedBy: true },
+      select: ENTRY_SELECT,
     });
   } catch (error) {
     console.error('Error reading doctor arrival:', error);
@@ -87,18 +127,35 @@ export const isArrivedToday = async (doctorId: number): Promise<boolean> =>
  * arrival time rather than pushing it later, because the first mark is the one
  * that reflects when they actually turned up.
  */
-export const markArrived = async (doctorId: number, markedBy?: string): Promise<number[]> => {
+export const markArrived = async (
+  doctorId: number,
+  markedBy?: string,
+  /** undefined = leave the room as it is; null = back to the usual room. */
+  todayRoom?: string | null,
+): Promise<number[]> => {
   const date = todayKey();
+  const room = todayRoom === undefined ? {} : { roomNo: todayRoom };
   try {
     await prisma.doctorAttendance.upsert({
       where: { doctorId_date: { doctorId, date } },
-      create: { doctorId, date, arrivedAt: new Date(), markedBy: markedBy ?? null },
-      update: {}, // already arrived — leave arrivedAt alone
+      create: { doctorId, date, arrivedAt: new Date(), markedBy: markedBy ?? null, ...room },
+      // Already arrived — keep arrivedAt. Re-marking after "End consultation"
+      // (e.g. an evening session) reopens the day.
+      update: { endedAt: null, endedBy: null, ...room },
     });
   } catch (error) {
     console.error('Error marking doctor arrived:', error);
   }
   return getArrivedIds(date);
+};
+
+/** Doctor finished for the day. Returns false if they were not marked arrived. */
+export const endConsultationDay = async (doctorId: number, endedBy?: string): Promise<boolean> => {
+  const { count } = await prisma.doctorAttendance.updateMany({
+    where: { doctorId, date: todayKey(), endedAt: null },
+    data: { endedAt: new Date(), endedBy: endedBy ?? null },
+  });
+  return count > 0;
 };
 
 /** Undo a mark made in error. Deletes the row, so no arrival time survives. */
