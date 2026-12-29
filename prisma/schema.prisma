@@ -1130,6 +1130,9 @@ model InvestigationOrder {
   radAllergyHistory   String?               @db.Text
   radComorbidities    String?
   radConsentGiven     Boolean?
+  // Side per radiology test: JSON object { "<radiologyId>": "Right" | "Left" | "Both" }.
+  // Tests without a side are simply absent.
+  radLaterality       String?               @db.Text
   createdAt           DateTime              @default(now())
   updatedAt           DateTime              @updatedAt
   labTests            Lab[]                 @relation("InvestigationOrderToLab")
@@ -1233,6 +1236,9 @@ model OPDAssessment {
   npo            Boolean?
   specify        String?  @db.LongText
   allergies      String?  @db.LongText
+  // "Any known drug allergy?" — true = Yes (details below), false = No, null = not asked.
+  knownDrugAllergy   Boolean?
+  drugAllergyDetails String?  @db.Text
   painScore      String?
   screeningReq   Boolean?
   implantCounsel Boolean?

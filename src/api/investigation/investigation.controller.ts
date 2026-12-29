@@ -4,6 +4,33 @@ import { syncInvestigationOrderToHmis } from './investigation-sync';
 import { checkPaymentGate } from '../../service/payment-gate';
 import { auditLog } from '../../service/app-audit';
 
+const SIDES = ['Right', 'Left', 'Both'] as const;
+
+/**
+ * { "<radiologyId>": "Right" | "Left" | "Both" } for the tests on this order →
+ * JSON text, or null when no side was chosen. Unknown ids / values are dropped.
+ */
+export function lateralityForSave(value: unknown, radiologyTests: unknown): string | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const ordered = new Set((Array.isArray(radiologyTests) ? radiologyTests : []).map(Number));
+  const out: Record<string, string> = {};
+  for (const [id, side] of Object.entries(value as Record<string, unknown>)) {
+    if (ordered.has(Number(id)) && (SIDES as readonly string[]).includes(String(side))) out[String(Number(id))] = String(side);
+  }
+  return Object.keys(out).length ? JSON.stringify(out) : null;
+}
+
+/** Saved radLaterality → map; bad JSON is treated as no sides. */
+export function parseLaterality(value: string | null | undefined): Record<string, string> {
+  if (!value) return {};
+  try {
+    const o = JSON.parse(value);
+    return o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+  } catch {
+    return {};
+  }
+}
+
 export const createInvestigationOrder = async (req: Request, res: Response) => {
   try {
     const { prn, doctorId, doctorName, remarks, labTests, radiologyTests, packages, date, appointmentId, radiology } = req.body;
@@ -39,6 +66,7 @@ export const createInvestigationOrder = async (req: Request, res: Response) => {
         radAllergyHistory: rad.allergyHistory ?? null,
         radComorbidities,
         radConsentGiven: typeof rad.consentGiven === 'boolean' ? rad.consentGiven : null,
+        radLaterality: lateralityForSave(req.body.radLaterality, radiologyTests),
         labTests: {
           connect: labTests.map((id: number) => ({ id }))
         },

@@ -47,6 +47,18 @@ export const aiDraftOpd = async (req: Request, res: Response): Promise<void> => 
 };
 
 /**
+ * "Any known drug allergy?" → columns. Absent in the body = leave alone (older
+ * clients, the mobile app). "No" clears the details so a stale drug can't print.
+ */
+export function drugAllergyForSave(body: Record<string, any>): { knownDrugAllergy?: boolean | null; drugAllergyDetails?: string | null } {
+  if (!Object.prototype.hasOwnProperty.call(body, 'knownDrugAllergy')) return {};
+  const v = body.knownDrugAllergy;
+  const known = v === true || v === 'yes' ? true : v === false || v === 'no' ? false : null;
+  const details = typeof body.drugAllergyDetails === 'string' ? body.drugAllergyDetails.trim().slice(0, 2000) : '';
+  return { knownDrugAllergy: known, drugAllergyDetails: known === true ? details || null : null };
+}
+
+/**
  * The OPD form's field names → OPDAssessment columns. Shared by create and
  * update: update used to pass the form body straight to Prisma, which rejects
  * form-only names (patientName, uhid, dietType, …), so every edit of a saved
@@ -77,6 +89,7 @@ export function mapOpdFormToColumns(body: Record<string, any>, existingPlan?: st
     enteralFeed: body.enteralFeed,
     npo: body.npo,
     allergies: body.allergies,
+    ...drugAllergyForSave(body),
     painScore: body.painScore,
     screeningReq: body.otherScreening,
     implantCounsel: body.counsellingImplants,

@@ -5,7 +5,8 @@ import { resolveStoredFilePath } from './local-file-store';
 import { renderReportPdf, renderOpdNotePdf, renderPrescriptionPdf, type TemplateFieldDef } from './record-pdf.service';
 import { generateDischargePDF } from '../api/ipd/discharge-pdf-generator';
 import { splitPlan } from '../api/opd/opd-diagnosis';
-import { followUpPrintText, vaccinationPrintRows } from '../api/opd/opd-followup-vaccination';
+import { parseLaterality } from '../api/investigation/investigation.controller';
+import { allergyPrintText, followUpPrintText, vaccinationPrintRows } from '../api/opd/opd-followup-vaccination';
 import { normalizeDoctorName } from './doctor-name-match';
 
 // Single place that turns a record reference into a PDF on PRIVATE storage.
@@ -127,7 +128,7 @@ async function loadVisitExtras(prn: number, date: string, visitDoctor?: VisitDoc
     }),
     prisma.investigationOrder.findMany({
       where: { prn: String(prn), date, ...(doc ? { doctorId: doc.id } : {}) },
-      select: { labTests: { select: { description: true } }, radiologyTests: { select: { description: true } } },
+      select: { radLaterality: true, labTests: { select: { description: true } }, radiologyTests: { select: { id: true, description: true } } },
     }),
     prisma.prescription.findMany({
       where: { prn: String(prn), prescribedDate: date },
@@ -147,7 +148,14 @@ async function loadVisitExtras(prn: number, date: string, visitDoctor?: VisitDoc
   return {
     appt,
     apptVitals,
-    investigations: orders.flatMap((o) => [...o.labTests, ...o.radiologyTests].map((t) => t.description)),
+    investigations: orders.flatMap((o) => {
+      const sides = parseLaterality(o.radLaterality);
+      return [
+        ...o.labTests.map((t) => t.description),
+        // "Chest X-ray PA – Right" when the doctor chose a side.
+        ...o.radiologyTests.map((t) => (sides[String(t.id)] ? `${t.description} – ${sides[String(t.id)]}` : t.description)),
+      ];
+    }),
     medicines: rx.flatMap((p) => p.tablets).map((t) => ({
       name: t.brandName || t.genericName, frequency: t.frequency, duration: t.duration, instructions: t.instructions,
       quantity: t.quantity, quantityUnit: t.quantityUnit,
@@ -240,6 +248,7 @@ export async function renderVisitSummaryForAppointment(appointmentId: number): P
       department: nonBlank(a.department) ?? appt.department ?? null,
       vitals: assessmentVitals || extras.apptVitals || null,
       template: parseTemplate(a.noteTemplateId, a.templatedValues),
+      allergies: allergyPrintText(a.knownDrugAllergy, a.drugAllergyDetails, a.allergies),
       sections: [
         { label: 'History', value: a.history },
         { label: 'Examination', value: a.examination },

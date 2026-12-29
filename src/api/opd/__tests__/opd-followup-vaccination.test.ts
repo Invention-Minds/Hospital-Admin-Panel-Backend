@@ -1,4 +1,5 @@
 import {
+  allergyPrintText,
   followUpForSave,
   followUpPrintText,
   VACCINATION_COLUMNS,
@@ -24,6 +25,19 @@ describe('follow-up', () => {
   it('custom text that is not a period prints as written', () => {
     expect(followUpPrintText('after reports', '2026-12-12')).toBe('Review: after reports');
     expect(followUpPrintText(null, '2026-12-12')).toBeNull();
+  });
+
+  it('a date picked on the calendar prints as that date', () => {
+    expect(followUpPrintText('2027-01-15', '2026-12-28')).toBe('Review on 15 Jan 2027');
+  });
+});
+
+describe('allergies print', () => {
+  it('prints the drug-allergy answer and other allergies', () => {
+    expect(allergyPrintText(true, 'Amoxicillin (rash)', 'Peanuts')).toBe('Known drug allergy: Yes – Amoxicillin (rash)\nFood allergies: Peanuts');
+    expect(allergyPrintText(false, 'stale', '')).toBe('Known drug allergy: No');
+    expect(allergyPrintText(null, null, 'Dust')).toBe('Food allergies: Dust');
+    expect(allergyPrintText(null, null, '  ')).toBeNull();
   });
 });
 

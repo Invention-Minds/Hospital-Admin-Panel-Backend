@@ -5,6 +5,7 @@ import { auditLog } from '../../service/app-audit';
 import { pushReportReady } from '../../service/record-push.service';
 import { sniffFileType } from '../../service/upload-safety';
 import { saveUploadToServer } from '../../service/local-file-store';
+import { parseLaterality } from '../investigation/investigation.controller';
 
 // Phase 9.11 — Lab & Radiology results / report attachment.
 //
@@ -357,11 +358,15 @@ export const pendingOrders = async (req: Request, res: Response): Promise<void> 
         o.results.filter((r) => r.status === 'final').map((r) => r.testName.toLowerCase().trim()),
       );
       const expectedLab = o.labTests.map((t) => ({ name: t.description, dept: 'lab' as const }));
-      const expectedRad = o.radiologyTests.map((t) => ({ name: t.description, dept: 'radiology' as const }));
+      // Side chosen by the doctor (Right / Left / Both), per radiology test.
+      // Kept apart from `name`, which must stay the plain test name to match results.
+      const sides = parseLaterality(o.radLaterality);
+      const expectedRad = o.radiologyTests.map((t) => ({ name: t.description, dept: 'radiology' as const, side: sides[String(t.id)] ?? null }));
       const expected = [...expectedLab, ...expectedRad];
       const pending = expected.filter((e) => !finalNames.has(e.name.toLowerCase().trim()));
       return {
         ...o,
+        radiologyTests: o.radiologyTests.map((t) => ({ ...t, side: sides[String(t.id)] ?? null })),
         pendingTests: pending,
         isComplete: pending.length === 0,
       };

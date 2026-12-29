@@ -198,6 +198,8 @@ export async function renderOpdNotePdf(input: {
    *  Investigation / Treatment plan). A drawn value (data:image) prints as the
    *  drawing. Ignored when a template is set, like the other note fields. */
   sections?: { label: string; value: string | null | undefined }[];
+  /** "Known drug allergy: Yes – Amoxicillin (rash)" + other allergies, ready to print. */
+  allergies?: string | null;
   investigations?: string[];
   medicines?: Medicine[];
   /** Remarks of the visit's prescriptions, printed under the medicines table. */
@@ -287,6 +289,10 @@ export async function renderOpdNotePdf(input: {
     }
     doc.y = y + 30;
   }
+
+  // Allergies — printed with or without a template; a known drug allergy must
+  // never drop off the note.
+  block('Allergies', input.allergies);
 
   // Clinical notes
   if (input.template && input.template.fields.length) {

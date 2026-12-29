@@ -43,8 +43,12 @@ function calendarDate(value: string | null | undefined): Date | null {
   return m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;
 }
 
-/** "1 week" from the visit date → review date; null when the text isn't a period. */
+/**
+ * Review date: a date picked on the calendar ('YYYY-MM-DD') is used as is;
+ * "1 week" etc. is counted from the visit date; anything else → null.
+ */
 export function followUpDueDate(followUp: string, visitDate: string | null | undefined): Date | null {
+  if (ISO_DATE.test(followUp.trim())) return calendarDate(followUp.trim());
   const base = calendarDate(visitDate);
   const m = followUp.trim().toLowerCase().match(/^(\d+)\s*(day|days|d|week|weeks|wk|wks|w|month|months|mo|m|year|years|yr|yrs|y)$/);
   if (!base || !m) return null;
@@ -64,7 +68,26 @@ export function followUpPrintText(followUp: string | null | undefined, visitDate
   const f = (followUp ?? '').trim();
   if (!f) return null;
   const due = followUpDueDate(f, visitDate);
+  if (due && ISO_DATE.test(f)) return `Review on ${fmtDate(due)}`;
   return due ? `Review after ${f} (on ${fmtDate(due)})` : `Review: ${f}`;
+}
+
+/**
+ * Allergy lines for the printed note: the drug-allergy answer first, then any
+ * other allergies typed in the Allergies box. Null when nothing was recorded.
+ */
+export function allergyPrintText(
+  knownDrugAllergy: boolean | null | undefined,
+  drugAllergyDetails: string | null | undefined,
+  otherAllergies: string | null | undefined,
+): string | null {
+  const lines: string[] = [];
+  const details = (drugAllergyDetails ?? '').trim();
+  if (knownDrugAllergy === true) lines.push(`Known drug allergy: Yes${details ? ` – ${details}` : ''}`);
+  else if (knownDrugAllergy === false) lines.push('Known drug allergy: No');
+  const other = (otherAllergies ?? '').trim();
+  if (other) lines.push(`Food allergies: ${other}`);
+  return lines.length ? lines.join('\n') : null;
 }
 
 /** Column headings of the printed vaccination table (same as the card). */
